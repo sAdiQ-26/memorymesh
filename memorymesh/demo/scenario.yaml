@@ -49,7 +49,7 @@ steps:
 
   - case: 4
     title: An equally reliable source disagrees for the same period
-    ingest: {text: "Alice is based in Munich.", source: office_directory,
+    ingest: {text: "Alice's office is in Munich.", source: office_directory,
              event_time: 2025-02-01, recorded_at: 2025-02-11}
     expect: CONTRADICT
 

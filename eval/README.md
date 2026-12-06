@@ -32,13 +32,15 @@ defined in `ARCHITECTURE.md`. A statement that produces no claim counts as `UNPA
 
 ## Results
 
-Measured on 6 December 2026 with the rule-based extractor (commit after `6af5904`).
+Measured on 7 December 2026 with the rule-based extractor, after v2 item 3 (paraphrase
+extraction, negation as END, hedged statements disputed). Before item 3 (commit
+`98830a4`) the numbers were core 60/60, paraphrase 13/26, all 73/86, 10 UNPARSED.
 
 | Split | Sequences | Statements | Correct | Accuracy |
 |---|---:|---:|---:|---:|
-| core | 27 | 60 | 60 | 1.00 |
-| paraphrase | 15 | 26 | 13 | 0.50 |
-| all | 42 | 86 | 73 | 0.85 |
+| core | 27 | 60 | 59 | 0.98 |
+| paraphrase | 15 | 26 | 15 | 0.58 |
+| all | 42 | 86 | 74 | 0.86 |
 
 Per action, all statements:
 
@@ -47,30 +49,48 @@ Per action, all statements:
 | ADD | 41 | 40 | 37 | 0.93 | 0.90 |
 | COEXIST | 6 | 5 | 5 | 1.00 | 0.83 |
 | CONTRADICT | 4 | 4 | 4 | 1.00 | 1.00 |
-| CORROBORATE | 11 | 10 | 10 | 1.00 | 0.91 |
+| CORROBORATE | 11 | 9 | 9 | 1.00 | 0.82 |
+| END | 0 | 1 | 0 | 0.00 | n/a |
 | REFINE | 3 | 2 | 2 | 1.00 | 0.67 |
 | REJECT | 6 | 6 | 6 | 1.00 | 1.00 |
 | RETROACTIVE_INSERT | 2 | 2 | 2 | 1.00 | 1.00 |
-| SUPERSEDE | 13 | 7 | 7 | 1.00 | 0.54 |
-| UNPARSED | 0 | 10 | 0 | 0.00 | n/a |
+| SUPERSEDE | 13 | 10 | 9 | 0.90 | 0.69 |
+| UNPARSED | 0 | 7 | 0 | 0.00 | n/a |
 
-The full per-split tables and the list of the 13 mismatches are printed by the runner.
+The full per-split tables and the list of the 12 mismatches are printed by the runner.
+The runner scores the first decision of each statement.
 
 ## How to read these numbers
 
-- **Core 60/60 is a coverage and regression check, not an accuracy estimate.** The same
+- **Core is a coverage and regression check, not an accuracy estimate.** The same
   author wrote the rules and the labels, so the core split mostly confirms that the
   documented behaviour is implemented. It does catch regressions: change a rule and a
   label will fail.
-- **Paraphrase 13/26 is where the system actually breaks.** Ten statements produce no
-  claim at all (the extractor does not know the wording). Three produce a wrong `ADD`:
-  "Kim has relocated..." creates an entity called "Kim has"; "The ledger database..." is
-  not linked to "Ledger DB" because no alias was declared; "The staging cluster of
-  Search DB..." becomes a new entity and loses the staging scope. Supersession recall is
-  the weakest (0.54) because change verbs vary most.
-- When the extractor does produce the right claim, the decision rules were right in every
-  case here. The errors are extraction errors, which is the part an LLM extractor is
-  meant to replace.
+- **The one core mismatch is a deliberate change of meaning, not a bug fix in
+  disguise.** v2 decision D5: for a person, "based in" means where they live
+  (`lives_in`), and "office" is kept for offices. "Hank is based in Paris." is labelled
+  CORROBORATE of Hank's Paris office and is now a new `lives_in` claim (ADD). The label
+  was not edited.
+- **Paraphrase 15/26 is where the system still breaks.** Item 3 fixed two statements
+  ("We upgraded Server Q to Python 3.12 on June 1 2025", "Kim has relocated to our Munich
+  office"). The paraphrase split was visible while item 3 was developed (it was listed in
+  the v2 plan), so it is not a clean held-out measure; the extraction rules were written
+  against `eval/extraction_dev.yaml` instead, and the independent check is the held-out
+  set run once (see the v2 report).
+- Seven statements still produce no claim ("Server P is on Python 3.10 these days",
+  "Python 3.11 is what Server S runs", "Mia is fluent in Spanish", "Server U: Python
+  3.12.", "has been running ... since", "switched over to", "is working from the Seville
+  office now").
+- **One new wrong write.** "Leo is now part of the Platform team within Engineering."
+  used to produce nothing; it now produces the malformed value "Platform team within
+  Engineering", which supersedes Leo's Engineering claim (labelled REFINE).
+- "Server R no longer uses Python 3.9; it now runs 3.11." is scored END (first decision)
+  against a SUPERSEDE label. The statement now gives two decisions, END on 3.9 and ADD of
+  3.11 from the same date, so the final timeline is the labelled one; only the first
+  action differs.
+- Two wrong ADDs are entity-resolution errors, unchanged by item 3: "The ledger
+  database..." is not linked to "Ledger DB" (no alias declared), and "The staging cluster
+  of Search DB..." becomes a new entity and loses the staging scope.
 - The LLM extractor has not been measured: no API key was available. To measure it, set
   `MEMORYMESH_EXTRACTOR`, `MEMORYMESH_LLM_MODEL` and the provider's key in the environment
   and run `.venv/bin/python -m eval.run --env-extractor`. The LLM extractor falls back to

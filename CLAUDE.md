@@ -41,7 +41,7 @@ Flow: `IngestionPipeline.ingest` → `Extractor.extract` → entity resolution �
 |---|---|
 | What a decision is, in which order rules run | `memorymesh/engine/rules.py` (`RULES`) |
 | Opt-in auto-resolution policy | `rules.py` (`resolve_dominant_evidence`), applied in `pipeline.py` (`_auto_resolve`) |
-| Pooling of weak support from rejected claims | `pipeline.py` (`_pooled_support`, `_absorb_pooled`), judged by rule 7 |
+| Pooling of weak support from rejected claims | `pipeline.py` (`_pooled_support`, `_absorb_pooled`), judged by rule 8 (`reject_low_credibility`) |
 | What the rules can see | `memorymesh/engine/types.py` (`RuleContext`, `Candidate`, `Decision`) |
 | How a decision is written to the database | `memorymesh/engine/pipeline.py` (`_apply` and helpers) |
 | Timeline arithmetic (clip, split, resume) | `memorymesh/engine/temporal.py` (`plan_insertion`, pure) |

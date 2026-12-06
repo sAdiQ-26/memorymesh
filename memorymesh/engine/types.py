@@ -34,6 +34,8 @@ class Candidate:
     # sources together with this statement. Filled in by the pipeline.
     pooled_claim_ids: list[int] = field(default_factory=list)
     pooled_strength: float | None = None
+    hedged: bool = False    # said with uncertainty ("maybe ...")
+    negated: bool = False   # says the fact no longer holds; value "" means any value
 
     @property
     def credibility(self) -> float:
@@ -52,6 +54,8 @@ class RuleContext:
     entity_exists_from: datetime | None = None
     effective_confidence: Callable[[Claim, datetime], float] = lambda claim, at: claim.confidence
     judge: ConflictJudge | None = None
+    # True when every statement supporting the claim was hedged (see ClaimEvidence.hedged).
+    is_hedged: Callable[[Claim], bool] = lambda claim: False
 
     def relation(self, claim: Claim) -> ValueRelation:
         return value_relation(self.spec.value_type, self.candidate.value, claim.object_value)

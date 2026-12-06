@@ -81,7 +81,8 @@ class MemoryTools:
             "decision_id": r.decision.id, "claim_id": r.claim.id if r.claim else None,
             "follow_ups": [f"{f.action}: {f.reason}" for f in r.follow_ups],
         } for r in results]
-        not_understood = [d["segment"] for d in decisions if d["claim_id"] is None]
+        not_understood = [d["segment"] for d in decisions
+                          if d["outcome"] in ("unparsed", "ambiguous")]
         summary = "; ".join(f"{d['action']} ({d['reason']})" for d in decisions)
         return {"decisions": decisions, "summary": summary,
                 "not_understood": not_understood,

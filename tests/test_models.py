@@ -191,3 +191,29 @@ def test_fixed_clock():
     assert clock.now() == datetime(2025, 9, 1)
     clock.set(datetime(2025, 10, 1))
     assert clock.now() == datetime(2025, 10, 1)
+
+
+def test_init_db_adds_new_nullable_columns_to_an_older_database(tmp_path):
+    """A pre-v2 database lacks the claim_evidence columns added in item 3."""
+    from sqlalchemy import text
+
+    from memorymesh.core.db import add_missing_columns, init_db, make_engine
+
+    engine = make_engine(f"sqlite:///{tmp_path / 'old.db'}")
+    init_db(engine)
+    with engine.begin() as conn:  # rebuild claim_evidence as an older version made it
+        conn.execute(text("DROP TABLE claim_evidence"))
+        conn.execute(text(
+            "CREATE TABLE claim_evidence (id INTEGER PRIMARY KEY, claim_id INTEGER NOT NULL, "
+            "source_id INTEGER NOT NULL, raw_text TEXT, extraction_confidence FLOAT, "
+            "event_time DATETIME, recorded_at DATETIME)"))
+        conn.execute(text("INSERT INTO claim_evidence (claim_id, source_id, raw_text) "
+                          "VALUES (1, 1, 'kept')"))
+    init_db(engine)
+    columns = {c["name"] for c in inspect(engine).get_columns("claim_evidence")}
+    assert {"extraction_method", "hedged", "span_start", "span_end"} <= columns
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT raw_text FROM claim_evidence")).scalar() == "kept"
+    assert add_missing_columns(engine) == []  # a second run changes nothing
+    engine.dispose()
+

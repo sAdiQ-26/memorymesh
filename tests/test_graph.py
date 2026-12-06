@@ -55,7 +55,7 @@ def test_dependents_are_transitive_and_stale_shows_in_display_status(ingest, ses
 
 def test_cytoscape_export_shape(ingest, session):
     ingest("Alice's office is in Berlin.", "hr", "2025-02-01")
-    ingest("Alice is based in Munich.", "directory", "2025-02-01")
+    ingest("Alice's office is in Munich.", "directory", "2025-02-01")
     elements = graph_store.to_cytoscape(graph_store.build_graph(session))
     ids = {node["data"]["id"] for node in elements["nodes"]}
     assert {"entity:1", "claim:1", "claim:2", "source:1", "source:2"} == ids

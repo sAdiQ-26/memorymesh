@@ -97,6 +97,9 @@ Return only a JSON object: {{"claims": [...]}}. Each claim has:
   "valid_from": ISO date the fact started to hold, or null if not stated,
   "valid_to": ISO date it stopped holding, or null,
   "confidence": 0..1, lower if the text is hedged or ambiguous,
+  "hedged": true if the text is uncertain ("maybe", "I think"), else false,
+  "negated": true if the text says the fact does not or no longer holds
+     ("no longer uses Python 3.9": object "3.9", negated true), else false,
   "dependencies": list of {{"predicate", "operator", "value"}} conditions the claim
      relies on (e.g. "requires Python <= 3.11"), or [].
 Known predicates: {predicates}.
@@ -128,10 +131,19 @@ class LLMExtractor:
         claims = self._ask(text, reference_time)
         if claims:
             return [whole_text_segment(text, claims)]
-        return extract_segments(self.fallback, text, reference_time)
+        segments = extract_segments(self.fallback, text, reference_time)
+        for claim in (c for segment in segments for c in segment.claims):
+            claim.method = "fallback"
+        return segments
 
     def extract(self, text: str, reference_time: datetime | None = None) -> list[ExtractedClaim]:
-        return self._ask(text, reference_time) or self.fallback.extract(text, reference_time)
+        claims = self._ask(text, reference_time)
+        if claims:
+            return claims
+        claims = self.fallback.extract(text, reference_time)
+        for claim in claims:
+            claim.method = "fallback"
+        return claims
 
     def _ask(self, text: str, reference_time: datetime | None) -> list[ExtractedClaim]:
         try:
@@ -167,6 +179,8 @@ class LLMExtractor:
             valid_from=to_naive_utc(item.get("valid_from")),
             valid_to=to_naive_utc(item.get("valid_to")),
             extraction_confidence=confidence, dependencies=dependencies, raw_text=text,
+            hedged=bool(item.get("hedged", False)), negated=bool(item.get("negated", False)),
+            method="llm",
         )
 
 

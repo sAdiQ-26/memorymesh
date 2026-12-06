@@ -14,7 +14,9 @@ Invariants kept here:
 - every change to a claim writes a decision_log row and a claim_revisions row;
 - no part of a statement is silently dropped: rejected claims are stored, and each
   sentence that yields no claim is logged as UNPARSED with its text, so it can be
-  audited and retried.
+  audited and retried;
+- a negated statement ("no longer uses Python 3.9") is never stored as a claim. It
+  can only close the claim it denies (Action.END), and is logged either way.
 """
 
 from __future__ import annotations
@@ -36,7 +38,9 @@ from memorymesh.core.timeutil import Clock, contains, to_naive_utc
 from memorymesh.engine import confidence as conf
 from memorymesh.engine.conflict import ConflictEngine
 from memorymesh.engine.dependencies import DependencyManager
-from memorymesh.engine.rules import resolve_dominant_evidence
+from memorymesh.engine.rules import (
+    END_RULE, NOT_APPLIED_RULE, NOTHING_TO_CLOSE_RULE, resolve_dominant_evidence,
+)
 from memorymesh.engine.store import add_edge, believed_claims, snapshot
 from memorymesh.engine.temporal import InsertionPlan
 from memorymesh.engine.types import Candidate, Decision, RuleContext
@@ -71,13 +75,24 @@ OUTCOMES = {
     Action.SUPERSEDE.value: "superseded", Action.RETROACTIVE_INSERT.value: "superseded",
     Action.REJECT.value: "rejected", Action.CONTRADICT.value: "disputed",
 }
+# A negated statement: it closed a claim, found nothing to close, or was not applied.
+END_OUTCOMES = {END_RULE: "ended", NOTHING_TO_CLOSE_RULE: "nothing_to_close",
+                NOT_APPLIED_RULE: "rejected"}
 
 
 def outcome_of(decision: DecisionLog) -> str:
-    """accepted, corroborated, superseded, rejected, disputed, ambiguous or unparsed."""
+    """accepted, corroborated, superseded, rejected, disputed, ended, nothing_to_close,
+    ambiguous or unparsed."""
     if decision.action == Action.UNPARSED.value:
         return "ambiguous" if decision.rule == AMBIGUOUS_RULE else "unparsed"
+    if decision.action == Action.END.value:
+        return END_OUTCOMES.get(decision.rule, "ended")
     return OUTCOMES.get(decision.action, decision.action.lower())
+
+
+def all_hedged(claim: Claim) -> bool:
+    """True when every statement supporting the claim was hedged ("maybe ...")."""
+    return bool(claim.evidence) and all(bool(e.hedged) for e in claim.evidence)
 
 
 @dataclass
@@ -97,6 +112,9 @@ class IngestResult:
     claim: Claim | None                 # the claim created or corroborated, if any
     follow_ups: list[DecisionLog] = field(default_factory=list)  # staleness changes it caused
     segment: SegmentRef | None = None   # the part of the input it came from
+    # How the claim was extracted: rule, llm or fallback; "failed" for a segment that
+    # yielded no claim.
+    method: str | None = None
 
     @property
     def outcome(self) -> str:
@@ -178,12 +196,13 @@ class IngestionPipeline:
             ref = SegmentRef(index, len(segments), segment.start, segment.end, segment.text)
             if not segment.claims:
                 log = self._log_unparsed(segment, ref, src, recorded)
-                results.append(IngestResult(log, None, segment=ref))
+                results.append(IngestResult(log, None, segment=ref, method="failed"))
             for item in segment.claims:
                 result = self._ingest_claim(
                     item, src, event, to_naive_utc(valid_to), recorded, context or {},
                     depends_on or [], text)
                 result.segment = ref
+                result.method = item.method
                 results.append(result)
         if due and results:
             results[0].follow_ups[:0] = due
@@ -263,9 +282,11 @@ class IngestionPipeline:
             context_key=key, valid_from=valid_from, valid_to=item.valid_to or valid_to,
             strength=conf.evidence_strength(src.reliability, item.extraction_confidence),
             source_name=src.name, raw_text=item.raw_text or text,
+            hedged=item.hedged, negated=item.negated,
         )
-        candidate.pooled_claim_ids, candidate.pooled_strength = self._pooled_support(
-            candidate, spec, src)
+        if not item.negated:  # a negation never re-opens earlier rejected claims
+            candidate.pooled_claim_ids, candidate.pooled_strength = self._pooled_support(
+                candidate, spec, src)
         slot = believed_claims(self.session, entity.id, predicate, key)
         others = [
             c for c in believed_claims(self.session, entity.id, predicate)
@@ -276,8 +297,10 @@ class IngestionPipeline:
             entity_exists_from=entity.exists_from,
             effective_confidence=lambda claim, at: conf.claim_effective_confidence(
                 claim, self.registry, at),
-            judge=self.judge,
+            judge=self.judge, is_hedged=all_hedged,
         ))
+        if decision.action == Action.END:
+            return self._apply_end(decision, candidate, src, recorded)
         conditions = list(item.dependencies) + list(depends_on)
         result = self._apply(decision, candidate, item, src, spec, recorded, conditions)
         if self.auto_resolve and decision.action != Action.REJECT:
@@ -373,6 +396,34 @@ class IngestionPipeline:
         return logs
 
     # -- applying a decision --------------------------------------------------
+
+    def _apply_end(self, decision: Decision, cand: Candidate, src: Source,
+                   recorded: datetime) -> IngestResult:
+        """A negated statement. Nothing new is stored; at most it closes claims.
+
+        Only end_negated_claim changes anything: each target's window is closed at the
+        statement's date (its status stays as it was, like any claim whose period ended).
+        """
+        targets = [self.session.get(Claim, i) for i in decision.target_ids]
+        closes = decision.rule == END_RULE
+        log = DecisionLog(
+            action=decision.action.value, rule=decision.rule, reason=decision.reason,
+            input_text=cand.raw_text, source_id=src.id,
+            affected_claim_ids=list(decision.target_ids),
+            confidence_before={str(t.id): t.confidence for t in targets},
+            confidence_after={str(t.id): t.confidence for t in targets}, recorded_at=recorded,
+        )
+        self.session.add(log)
+        self.session.flush()
+        follow_ups: list[DecisionLog] = []
+        if closes:
+            for target in targets:
+                target.valid_to = cand.valid_from
+                snapshot(self.session, target, log, recorded)
+            follow_ups = self.dependencies.reevaluate_slot(
+                cand.subject_id, cand.predicate, recorded, recorded)
+        self.session.flush()
+        return IngestResult(log, targets[0] if closes else None, follow_ups)
 
     def _apply(
         self, decision: Decision, cand: Candidate, item: ExtractedClaim, src: Source,
@@ -476,7 +527,8 @@ class IngestionPipeline:
         self.session.add(ClaimEvidence(
             claim_id=claim.id, source_id=src.id, raw_text=cand.raw_text,
             extraction_confidence=item.extraction_confidence, event_time=cand.valid_from,
-            recorded_at=recorded,
+            recorded_at=recorded, extraction_method=item.method, hedged=item.hedged,
+            span_start=item.span_start, span_end=item.span_end,
         ))
         self.session.flush()
         self.session.refresh(claim, ["evidence"])

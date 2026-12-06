@@ -39,6 +39,15 @@ class ExtractedClaim:
     extraction_confidence: float = 0.95
     dependencies: list[DependencyCondition] = field(default_factory=list)
     raw_text: str = ""
+    # hedged: the statement was uncertain ("maybe", "I think"); confidence is lowered too.
+    hedged: bool = False
+    # negated: the statement says the fact no longer holds ("no longer uses Python 3.9").
+    # It is never stored as a positive fact; the pipeline turns it into an END decision.
+    # object_value "" means "whatever the current value is" ("doesn't use Postgres").
+    negated: bool = False
+    method: str = "rule"   # rule | llm | fallback (rule-based, after the LLM found nothing)
+    span_start: int | None = None   # character offsets in the ingested text
+    span_end: int | None = None
 
 
 class Extractor(Protocol):
@@ -91,7 +100,12 @@ def extract_segments(extractor: Extractor, text: str,
     own = getattr(extractor, "extract_segments", None)
     segments = own(text, reference_time) if own else [
         whole_text_segment(text, extractor.extract(text, reference_time))]
-    return segments or [whole_text_segment(text, [])]
+    segments = segments or [whole_text_segment(text, [])]
+    for segment in segments:
+        for claim in segment.claims:
+            if claim.span_start is None:
+                claim.span_start, claim.span_end = segment.start, segment.end
+    return segments
 
 
 class Verdict(str, Enum):

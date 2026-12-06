@@ -37,10 +37,19 @@ def outcomes():
     return run_benchmark()
 
 
-def test_core_split_matches_every_label(outcomes):
+def test_core_split_matches_every_label_but_one(outcomes):
+    """Core was 60/60 before v2 item 3. One label now disagrees, on purpose.
+
+    D5 (approved in the v2 plan): for a person, "based in" means where they live
+    (lives_in), not their office. "Hank is based in Paris." is labelled CORROBORATE of
+    Hank's Paris office; it is now a new lives_in claim (ADD). The label is left as
+    written (labels are never edited to match the output); see eval/README.md.
+    """
     core = [o for o in outcomes if o.split == "core"]
     assert len(core) == 60
-    assert [o for o in core if o.expected != o.actual] == []
+    assert [(o.sequence, o.step, o.expected, o.actual)
+            for o in core if o.expected != o.actual] == [
+        ("office-move", 3, "CORROBORATE", "ADD")]
     assert {o.expected for o in core} == {
         "ADD", "CORROBORATE", "SUPERSEDE", "RETROACTIVE_INSERT", "REFINE", "COEXIST",
         "CONTRADICT", "REJECT"}
@@ -50,11 +59,11 @@ def test_paraphrase_results_match_the_published_table(outcomes):
     """eval/README.md reports these numbers; update both together."""
     paraphrase = [o for o in outcomes if o.split == "paraphrase"]
     assert len(paraphrase) == 26
-    assert sum(o.expected == o.actual for o in paraphrase) == 13
-    assert sum(o.actual == "UNPARSED" for o in paraphrase) == 10
+    assert sum(o.expected == o.actual for o in paraphrase) == 15   # 13 before item 3
+    assert sum(o.actual == "UNPARSED" for o in paraphrase) == 7    # 10 before item 3
 
 
 def test_report_lists_mismatches(outcomes):
     report = markdown_report(outcomes)
-    assert "| core | 27 | 60 | 60 | 1.00 |" in report
-    assert "Mismatches (13):" in report
+    assert "| core | 27 | 60 | 59 | 0.98 |" in report
+    assert "Mismatches (12):" in report

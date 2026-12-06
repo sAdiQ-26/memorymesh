@@ -1,24 +1,38 @@
 """Deterministic, pattern-based extractor. Needs no API key.
 
-Pipeline for each sentence:
-1. Strip hedges ("I heard ..."), which lower extraction confidence.
-2. Pull out side information: dependency conditions ("(requires Python <= 3.11)"),
-   time phrases ("in April 2025"), and context scopes ("in staging").
-3. Match the remaining core sentence against an ordered list of patterns.
+For each sentence:
+1. Split it into clauses at ";", "but" and "and" when what follows is a clause of its
+   own ("Priya lives in Delhi and works at Paytm"). A later clause with no subject of
+   its own, or with a pronoun ("...; she now works at Equinor"), takes the subject of
+   the clause before it. Each clause is one segment.
+2. Read markers off each clause, leaving a plain present-tense core:
+   - hedges ("maybe", "I think", "probably", "might be"): hedged, lower confidence;
+   - negation ("no longer", "doesn't", "not ... anymore", "stopped", "left"): negated;
+   - past ("previously", "used to", "lived", "worked"): the fact had ended by the
+     date of the statement;
+   - side information: dependency conditions ("(requires Python <= 3.11)"), dates
+     ("in April 2025", "last month", "three weeks ago") and scopes ("in staging").
+3. Match the core against an ordered list of patterns, grouped by kind of fact:
+   versions, libraries, residence and offices, employment, preferences, teams,
+   languages, birthplace, and "X's attribute is value".
 
-It only understands the sentence shapes listed in PATTERNS. A sentence that
-matches none of them, or whose subject is a pronoun ("She moved to Pune": who?),
-yields no claims; `extract_segments` says which and why, and the pipeline records
-each such sentence as UNPARSED.
+The patterns are written per kind of fact and family of verbs, not per example
+sentence. A clause that matches none of them, or whose subject is a pronoun with
+nothing to refer to ("She moved to Pune": who?), yields no claims; `extract_segments`
+says which and why, and the pipeline records each such clause as UNPARSED.
 """
 
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from datetime import datetime
 
 from memorymesh.core.predicates import normalize_operator, slugify
-from memorymesh.core.timeutil import DATE_EXPR_RE, parse_date_expr
+from memorymesh.core.timeutil import (
+    DATE_EXPR_RE, RELATIVE_EXPR_RE, UNKNOWN_START, DateSpan, parse_date_expr,
+    parse_relative_date, utcnow,
+)
 from memorymesh.extraction.base import (
     AMBIGUOUS, UNPARSED, DependencyCondition, ExtractedClaim, Segment,
 )
@@ -32,7 +46,9 @@ PRODUCTS = {
     "postgres": "postgres", "postgresql": "postgres", "pg": "postgres",
     "node": "node", "nodejs": "node", "node.js": "node",
 }
-_PRODUCT = r"(?P<prod>python|py|postgresql|postgres|pg|node\.js|nodejs|node)"
+_PRODUCT_WORDS = r"python|py|postgresql|postgres|pg|node\.js|nodejs|node"
+_PRODUCT = rf"(?P<prod>{_PRODUCT_WORDS})"
+_VER = r"v?(?P<ver>\d+(?:\.\d+)*)"
 
 ENVIRONMENTS = {
     "staging": "staging", "stage": "staging", "production": "production",
@@ -40,12 +56,54 @@ ENVIRONMENTS = {
     "test": "test", "qa": "qa",
 }
 
+# --- markers: hedges, negation, past ------------------------------------------------
+
 HEDGE_RE = re.compile(
-    r"^(?:i\s+heard(?:\s+that)?|apparently|supposedly|allegedly|maybe"
-    r"|rumou?r\s+has\s+it(?:\s+that)?|someone\s+(?:said|mentioned)(?:\s+that)?"
-    r"|i\s+think(?:\s+that)?)[,:]?\s+",
+    r"^(?:i\s+heard(?:\s+that)?|apparently|supposedly|allegedly|maybe|perhaps|probably"
+    r"|possibly|reportedly|presumably|rumou?r\s+has\s+it(?:\s+that)?"
+    r"|someone\s+(?:said|mentioned)(?:\s+that)?|it\s+seems(?:\s+that)?"
+    r"|(?:i'?m\s+)?not\s+sure,?\s+but|i\s+(?:think|guess|believe|suppose)(?:\s+that)?)"
+    r"[,:]?\s+",
     re.I,
 )
+HEDGE_TRAILING_RE = re.compile(
+    r",?\s+(?:i\s+(?:think|guess|believe|suppose)|maybe|probably|perhaps|apparently"
+    r"|possibly)$", re.I)
+HEDGE_INNER_RE = re.compile(
+    r"\s+(?:probably|possibly|perhaps|apparently|maybe|supposedly|reportedly|allegedly)"
+    r"(?=\s)", re.I)
+# Lower case only: "May" is also a month.
+MODAL_BE_RE = re.compile(r"\s+(?:might|may|could)\s+(?:still\s+)?be\s+")
+MODAL_VERB_RE = re.compile(r"\s+(?:might|may|could)\s+(?P<verb>[a-z]+)\b")
+
+NO_LONGER_RE = re.compile(r"\s+no\s+longer\s+", re.I)
+ANYMORE_RE = re.compile(r",?\s+any\s?(?:more|longer)$", re.I)
+NOT_BE_RE = re.compile(r"\s+(?:(?:is|are|was)\s+not|isn['’]t|aren['’]t|wasn['’]t)\s+", re.I)
+DO_NOT_RE = re.compile(
+    r"\s+(?:does\s+not|do\s+not|did\s+not|doesn['’]t|don['’]t|didn['’]t)\s+(?P<verb>[a-z]+)\b",
+    re.I)
+STOPPED_RE = re.compile(r"\s+(?:has\s+)?(?:stopped|quit)\s+(?P<verb>[a-z]+ing)\b", re.I)
+
+PAST_ADVERB_RE = re.compile(r"\s+(?:previously|formerly|earlier)(?=\s)", re.I)
+USED_TO_RE = re.compile(r"\s+used\s+to\s+(?P<verb>[a-z]+)\b", re.I)
+PAST_VERBS = {
+    "lived": "lives", "resided": "resides", "stayed": "stays", "worked": "works",
+    "was based": "is based", "was employed": "is employed", "was working": "is working",
+    "was living": "is living", "was staying": "is staying",
+}
+PAST_VERB_RE = re.compile(
+    r"\s+(?P<verb>" + "|".join(v.replace(" ", r"\s+") for v in PAST_VERBS) + r")(?=\s)"
+    r"|\s+was\s+(?=an?\s)", re.I)
+FILLER_RE = re.compile(r"\s+(?:recently|just|now|currently|already|still)(?=\s)", re.I)
+
+ING_BASE = {
+    "using": "use", "running": "run", "working": "work", "living": "live",
+    "staying": "stay", "supporting": "support", "speaking": "speak",
+    "preferring": "prefer", "residing": "reside", "hosting": "host",
+}
+
+# --- side information: dependencies, scopes, dates -----------------------------------
+
 DEPENDENCY_RE = re.compile(
     r"\s*\(\s*requires\s+(?P<prod>[A-Za-z.]+)\s*(?P<op><=|>=|==|!=|=|<|>|≤|≥)\s*"
     r"(?P<ver>\d+(?:\.\d+)*)\s*\)",
@@ -61,6 +119,30 @@ NOW_RE = re.compile(r",?\s+(?:right\s+now|now|currently|today|at\s+the\s+moment)
 _PREP = r"(?P<prep>in|since|from|during|as\s+of|on|starting|until)"
 TRAILING_TIME_RE = re.compile(rf",?\s+{_PREP}\s+(?P<date>{DATE_EXPR_RE})$", re.I)
 LEADING_TIME_RE = re.compile(rf"^{_PREP}\s+(?P<date>{DATE_EXPR_RE}),?\s+", re.I)
+RELATIVE_TRAILING_RE = re.compile(rf",?\s+(?P<date>{RELATIVE_EXPR_RE})$", re.I)
+RELATIVE_LEADING_RE = re.compile(rf"^(?P<date>{RELATIVE_EXPR_RE}),?\s+", re.I)
+
+# --- names and subjects ----------------------------------------------------------------
+
+# A place or organisation: capitalised words ("Tata Steel", "New York"), or one word.
+# Case-sensitive even inside patterns compiled with re.I, so "office" is not a name.
+_NAME = (r"(?-i:[A-Z0-9][\w&.'’-]*(?:\s+(?:(?:of|de|da|del|la|&)\s+)?[A-Z0-9][\w&.'’-]*)*"
+         r"|[a-z][\w-]*)")
+SYSTEM_WORDS = re.compile(
+    r"\b(?:server|db|database|cluster|service|host|vm|instance|machine|api|app|application"
+    r"|pipeline|box|container|worker|repo|repository|site|website|bot)s?\b", re.I)
+ORG_WORDS = re.compile(
+    r"\b(?:team|department|dept|org|organi[sz]ation|company|inc|ltd|llc|corp|corporation"
+    r"|group|division|office|lab|labs|bank|university|college|school|startup|agency"
+    r"|ministry|squad)\b", re.I)
+SENTENCE_BREAK_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z\"'])")
+CLAUSE_BREAK_RE = re.compile(r"\s*;\s*|,\s*but\s+|\s+but\s+|,?\s+and\s+(?:then\s+)?", re.I)
+# Subjects that do not say who or what the sentence is about.
+PRONOUN_RE = re.compile(
+    r"(?:he|she|they|it|him|her|them|this|that|these|those|we|i|you|someone|somebody)", re.I)
+LEADING_PRONOUN_RE = re.compile(r"^(?:he|she|they|it)\s+", re.I)
+
+# --- patterns, by kind of fact ---------------------------------------------------------
 
 # Verbs that describe a bounded past episode ("briefly ran X in April").
 _BOUNDED = r"briefly\s+ran|temporarily\s+ran|ran|was\s+running|was\s+on"
@@ -70,47 +152,144 @@ _STATE = (
     r"(?:migrated|upgraded|downgraded|switched|moved|updated|rolled\s+back)\s+to"
 )
 VERSION_RE = re.compile(
-    rf"^(?P<subj>.+?)\s+(?:(?P<bounded>{_BOUNDED})|(?:{_STATE}))\s+{_PRODUCT}\s*"
-    r"v?(?P<ver>\d+(?:\.\d+)*)$",
-    re.I,
-)
+    rf"^(?P<subj>.+?)\s+(?:(?P<bounded>{_BOUNDED})|(?:{_STATE}))\s+{_PRODUCT}\s*{_VER}$", re.I)
+VERSION_SWITCH_RE = re.compile(
+    rf"^(?P<subj>.+?)\s+(?:has\s+|was\s+)?(?:switched|moved|migrated|upgraded|went|changed)"
+    rf"\s+from\s+{_PRODUCT}\s*v?\d+(?:\.\d+)*\s+to\s+(?:(?:{_PRODUCT_WORDS})\s*)?{_VER}$", re.I)
+# "We upgraded Server N to Postgres 17": the thing upgraded is the subject.
+VERSION_AGENT_RE = re.compile(
+    rf"^(?:we|they|i|the\s+team|someone|ops|devops|admins?)\s+(?:have\s+|has\s+)?"
+    rf"(?:upgraded|migrated|moved|switched|updated|downgraded|rolled\s+back)\s+(?P<subj>.+?)"
+    rf"\s+to\s+{_PRODUCT}\s*{_VER}$", re.I)
+# Only for negations: "doesn't use Postgres anymore" names no version.
+VERSION_ANY_RE = re.compile(
+    rf"^(?P<subj>.+?)\s+(?:uses|runs|runs\s+on|is\s+on|is\s+running)\s+{_PRODUCT}$", re.I)
 SUPPORTS_RE = re.compile(
     r"^(?P<subj>.+?)\s+supports\s+(?:the\s+)?(?:library\s+)?(?P<lib>[\w.+-]+)(?:\s+library)?$",
     re.I,
 )
-OFFICE_RES = [re.compile(p, re.I) for p in (
-    r"^(?P<subj>.+?)(?:'s|’s)\s+office\s+is\s+(?:in|at)\s+(?P<place>.+)$",
-    r"^(?P<subj>.+?)\s+is\s+based\s+(?:in|at|out\s+of)\s+(?:the\s+)?(?P<place>.+?)(?:\s+office)?$",
+
+_TO_PLACE = rf"(?:the\s+|our\s+|their\s+)?(?P<place>{_NAME})(?P<office>\s+office)?$"
+OFFICE_OWN_RE = re.compile(
+    r"^(?P<subj>.+?)(?:'s|’s)\s+office\s+is\s+(?:in|at)\s+(?:the\s+)?(?P<place>.+)$", re.I)
+RESIDENCE_RE = re.compile(
+    r"^(?P<subj>.+?)\s+(?:lives?\s+in|(?:is|are)\s+living\s+in|resides?\s+in"
+    r"|(?:is|are)\s+residing\s+in|(?:is|are)\s+based\s+(?:in|at|out\s+of)"
+    r"|(?:is|are)\s+staying\s+(?:in|at)|stays?\s+in"
+    r"|(?:has\s+)?(?:moved|shifted|relocated)\s+(?:back\s+)?to"
+    rf"|(?:has\s+)?(?:moved|shifted|relocated)\s+from\s+(?:the\s+)?{_NAME}\s+to)\s+{_TO_PLACE}",
+    re.I)
+WORKS_FROM_RE = re.compile(
     r"^(?P<subj>.+?)\s+works\s+(?:from|out\s+of)\s+(?:the\s+)?(?P<place>.+?)(?:\s+office)?$",
-    r"^(?P<subj>.+?)\s+(?:moved|relocated|transferred)\s+to\s+(?:the\s+)?(?P<place>.+?)"
-    r"(?:\s+office)?$",
-)]
+    re.I)
+TRANSFER_RE = re.compile(
+    r"^(?P<subj>.+?)\s+(?:was\s+|has\s+been\s+)?transferred\s+to\s+(?:the\s+|our\s+)?"
+    r"(?P<place>.+?)(?:\s+office)?$", re.I)
+MOVED_OUT_RE = re.compile(
+    rf"^(?P<subj>.+?)\s+(?:has\s+)?(?:moved|shifted)\s+out\s+of\s+(?:the\s+)?(?P<place>{_NAME})$",
+    re.I)
+
 TEAM_RE = re.compile(
     r"^(?P<subj>.+?)\s+(?:works|is)\s+(?:on|in)\s+the\s+(?P<team>.+?)\s+team"
     r"(?:\s+(?:in|within|of)\s+(?:the\s+)?(?P<dept>.+?)(?:\s+department)?)?$",
     re.I,
 )
+_UNIT = r"department|dept|team|org|organisation|organization|division|group|squad"
+_DEPARTMENTS = (r"engineering|marketing|sales|finance|hr|human\s+resources|legal|product"
+                r"|design|operations|support|research|platform|infrastructure|security|data"
+                r"|accounts|administration")
+JOINED_UNIT_RE = re.compile(
+    rf"^(?P<subj>.+?)\s+(?:has\s+)?joined\s+(?:the\s+)?(?P<dept>(?:{_DEPARTMENTS})|.+?\s+(?:{_UNIT}))$",
+    re.I)
 DEPARTMENT_RE = re.compile(
-    r"^(?P<subj>.+?)\s+(?:works\s+in|is\s+part\s+of|joined)\s+(?:the\s+)?(?P<dept>.+?)"
-    r"(?:\s+(?:department|org|organisation|organization))?$",
+    r"^(?P<subj>.+?)\s+(?:works\s+in|is\s+part\s+of)\s+(?:the\s+)?(?P<dept>.+?)"
+    rf"(?:\s+(?:{_UNIT}))?$",
     re.I,
 )
+EMPLOY_RE = re.compile(
+    r"^(?P<subj>.+?)\s+(?:works?\s+(?:at|for)|(?:is|are)\s+working\s+(?:at|for)"
+    r"|is\s+employed\s+(?:by|at|with)|(?:has\s+)?joined|started\s+(?:working\s+)?(?:at|for|with)"
+    r"|is\s+(?:a|an)\s+[\w\s-]{1,40}?\s+(?:at|with|for))"
+    rf"\s+(?:the\s+)?(?P<org>{_NAME})$", re.I)
+LEAVE_RE = re.compile(
+    rf"^(?P<subj>.+?)\s+(?:has\s+)?(?:left|quit|resigned\s+from)\s+(?:the\s+)?(?P<org>{_NAME})$",
+    re.I)
+
+PREFER_RE = re.compile(
+    r"^(?P<subj>.+?)\s+(?:prefers?|likes?|loves?|enjoys?|favou?rs?|mostly\s+uses?"
+    r"|would\s+rather\s+(?:use|have|drink|eat|read|watch|play))\s+(?P<val>.+?)"
+    r"(?:\s+for\s+(?P<use>.+?))?(?:\s+(?:over|to|instead\s+of|rather\s+than)\s+.+)?$",
+    re.I)
+USE_FILLER_RE = re.compile(
+    r"\s+(?:development|dev|work|projects?|tasks?|services?|code|coding|stuff|things)$", re.I)
+
 SPEAKS_RE = re.compile(r"^(?P<subj>.+?)\s+speaks\s+(?P<langs>.+)$", re.I)
 BORN_RE = re.compile(r"^(?P<subj>.+?)\s+was\s+born\s+in\s+(?P<place>.+)$", re.I)
 GENERIC_RE = re.compile(
     r"^(?P<subj>.+?)(?:'s|’s)\s+(?P<attr>[A-Za-z][A-Za-z ]{1,40}?)\s+is\s+(?P<val>.+)$", re.I
 )
 
-
-SENTENCE_BREAK_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z\"'])")
-# Subjects that do not say who or what the sentence is about.
-PRONOUN_RE = re.compile(
-    r"(?:he|she|they|it|him|her|them|this|that|these|those|we|i|you|someone|somebody)", re.I)
+# How a clause with no subject or verb of its own continues the clause before it:
+# "lives in Delhi and [lives in] Mumbai", "runs Python 3.11 and [uses] Postgres 14".
+CONTINUATION_VERBS = {
+    "lives_in": "lives in", "works_at": "works at", "prefers": "prefers",
+    "speaks_language": "speaks", "supports_library": "supports",
+}
 
 
 def _clean_subject(subject: str) -> str:
     subject = re.sub(r"\s+", " ", subject).strip(" ,")
     return re.sub(r"^the\s+", "", subject, flags=re.I)
+
+
+def _subject_kind(subject: str) -> str:
+    """"system", "org" or "person", from the words in the name."""
+    if SYSTEM_WORDS.search(subject):
+        return "system"
+    if ORG_WORDS.search(subject):
+        return "org"
+    return "person"
+
+
+def _present(verb: str) -> str:
+    """Third person present: live -> lives, use -> uses, go -> goes, be -> is."""
+    verb = verb.lower()
+    irregular = {"be": "is", "have": "has", "do": "does", "go": "goes"}
+    if verb in irregular:
+        return irregular[verb]
+    if re.search(r"(?:s|sh|ch|x|z|o)$", verb):
+        return verb + "es"
+    if re.search(r"[^aeiou]y$", verb):
+        return verb[:-1] + "ies"
+    return verb + "s"
+
+
+def _use_context(use: str | None) -> dict[str, str]:
+    """'for frontend development' -> {'use': 'frontend'}."""
+    if not use:
+        return {}
+    use = USE_FILLER_RE.sub("", use.strip()).strip().lower()
+    use = re.sub(r"^(?:the|my|our|his|her|their)\s+", "", use)
+    return {"use": use} if use else {}
+
+
+@dataclass
+class Match:
+    subject: str
+    subject_type: str
+    predicate: str
+    value: str
+    confidence: float = BASE_CONFIDENCE
+    bounded: bool = False          # a past episode verb: "in April" means all of April
+    negated: bool = False          # the verb itself negates: "left", "moved out of"
+    context: dict | None = None
+
+
+@dataclass
+class Clause:
+    claims: list[ExtractedClaim]
+    problem: str | None = None
+    detail: str = ""
 
 
 class RuleBasedExtractor:
@@ -122,21 +301,10 @@ class RuleBasedExtractor:
 
     def extract_segments(self, text: str,
                          reference_time: datetime | None = None) -> list[Segment]:
-        """One segment per sentence, with its character offsets in `text`."""
+        """One segment per clause, with its character offsets in `text`."""
         segments = []
         for start, end in self._sentence_spans(text):
-            sentence = text[start:end]
-            claims = self._extract_sentence(sentence, reference_time)
-            vague = sorted({c.subject for c in claims if PRONOUN_RE.fullmatch(c.subject)})
-            if vague:
-                segments.append(Segment(
-                    sentence, start, end, [], AMBIGUOUS,
-                    f"the subject '{vague[0]}' does not say who or what this is about"))
-            elif claims:
-                segments.append(Segment(sentence, start, end, claims))
-            else:
-                segments.append(Segment(sentence, start, end, [], UNPARSED,
-                                        "no known sentence pattern matched"))
+            segments.extend(self._sentence_segments(text, start, end, reference_time))
         return segments
 
     @staticmethod
@@ -155,14 +323,101 @@ class RuleBasedExtractor:
                               begin + len(chunk.rstrip())))
         return spans
 
-    def _extract_sentence(self, sentence: str, reference_time: datetime | None):
-        core = sentence.strip().rstrip(".!?").strip()
-        confidence_factor = 1.0
+    # -- clauses ---------------------------------------------------------------------
 
-        hedge = HEDGE_RE.match(core)
-        if hedge:
-            core = core[hedge.end():]
-            confidence_factor = HEDGE_FACTOR
+    def _sentence_segments(self, text: str, start: int, end: int,
+                           reference_time: datetime | None) -> list[Segment]:
+        sentence = text[start:end]
+        if sentence.rstrip().endswith("?"):
+            return [Segment(sentence, start, end, [], UNPARSED,
+                            "this is a question, not a statement")]
+        # A hedge at the start of the sentence covers all of its clauses.
+        hedge = HEDGE_RE.match(sentence)
+        offset = hedge.end() if hedge else 0
+        pieces = self._split(sentence, offset)
+        hedged = bool(hedge)
+
+        segments: list[Segment] = []
+        previous: list[ExtractedClaim] = []
+        for index, (begin, finish, is_and) in enumerate(pieces):
+            piece = sentence[begin:finish]
+            clause = self._read_clause(piece, reference_time, sentence, hedged)
+            if index > 0:
+                clause = self._continue(piece, clause, previous, reference_time, sentence,
+                                        hedged)
+                if not clause.claims and is_and and segments:
+                    # Not a clause of its own: the "and" was part of the previous one.
+                    last = segments.pop()
+                    merged_start = last.start - start
+                    clause = self._read_clause(sentence[merged_start:finish], reference_time,
+                                               sentence, hedged)
+                    begin = merged_start
+            # The first segment keeps a leading hedge ("Maybe ...") in its text and span,
+            # so the evidence shows why the claim is uncertain.
+            seg_start, seg_end = start + (0 if index == 0 else begin), start + finish
+            seg_text = text[seg_start:seg_end]
+            if clause.claims:
+                vague = sorted({c.subject for c in clause.claims
+                                if PRONOUN_RE.fullmatch(c.subject)})
+                if vague:
+                    segments.append(Segment(
+                        seg_text, seg_start, seg_end, [], AMBIGUOUS,
+                        f"the subject '{vague[0]}' does not say who or what this is about"))
+                    continue
+                for claim in clause.claims:
+                    claim.span_start, claim.span_end = seg_start, seg_end
+                segments.append(Segment(seg_text, seg_start, seg_end, clause.claims))
+                previous = clause.claims
+            else:
+                segments.append(Segment(seg_text, seg_start, seg_end, [],
+                                        clause.problem or UNPARSED,
+                                        clause.detail or "no known sentence pattern matched"))
+        return segments
+
+    @staticmethod
+    def _split(sentence: str, offset: int) -> list[tuple[int, int, bool]]:
+        """(start, end, follows_and) of each candidate clause, offsets in `sentence`."""
+        pieces, begin, follows_and = [], offset, False
+        for match in CLAUSE_BREAK_RE.finditer(sentence, offset):
+            if match.start() > begin:
+                pieces.append((begin, match.start(), follows_and))
+            begin = match.end()
+            follows_and = "and" in match.group(0).lower()
+        pieces.append((begin, len(sentence), follows_and))
+        return [p for p in pieces if sentence[p[0]:p[1]].strip(" .!?,")]
+
+    def _continue(self, piece: str, clause: Clause, previous: list[ExtractedClaim],
+                  reference_time: datetime | None, sentence: str, hedged: bool) -> Clause:
+        """Read a later clause that may lean on the one before it for its subject or verb."""
+        named = [c for c in clause.claims if not PRONOUN_RE.fullmatch(c.subject)]
+        if named or not previous:
+            return clause
+        subject, predicate = previous[0].subject, previous[0].predicate
+        rest = LEADING_PRONOUN_RE.sub("", piece.strip())
+        attempts = [f"{subject} {rest}"]
+        verb = CONTINUATION_VERBS.get(predicate)
+        if verb:
+            attempts.append(f"{subject} {verb} {rest}")
+        if predicate.startswith("uses_") and predicate.endswith("_version"):
+            product = predicate[len("uses_"):-len("_version")]
+            attempts.append(re.sub(r"\b(v?\d+(?:\.\d+)+|\d+)\s*([.!?]?)$",
+                                   rf"{product} \1\2", f"{subject} {rest}"))
+            attempts.append(f"{subject} uses {rest}")
+        for attempt in attempts:
+            found = self._read_clause(attempt, reference_time, sentence, hedged)
+            if found.claims:
+                return found
+        return clause
+
+    # -- one clause --------------------------------------------------------------------
+
+    def _read_clause(self, clause: str, reference_time: datetime | None, raw_text: str,
+                     hedged: bool = False) -> Clause:
+        core = " " + clause.strip().rstrip(".!?").strip()
+        core, found_hedge = self._strip_hedges(core)
+        hedged = hedged or found_hedge
+        core, negated = self._strip_negation(core)
+        core, past = self._strip_past(core)
 
         dependencies: list[DependencyCondition] = []
         for match in DEPENDENCY_RE.finditer(core):
@@ -176,11 +431,16 @@ class RuleBasedExtractor:
         core = DEPENDENCY_RE.sub("", core).strip()
 
         context: dict[str, str] = {}
-        span = prep = None
+        span: DateSpan | None = None
+        prep = None
         leading = LEADING_TIME_RE.match(core)
+        relative = RELATIVE_LEADING_RE.match(core)
         if leading:
             span, prep = parse_date_expr(leading["date"], reference_time), leading["prep"]
             core = core[leading.end():]
+        elif relative and reference_time is not None:
+            span, prep = parse_relative_date(relative["date"], reference_time), "in"
+            core = core[relative.end():]
         # Peel trailing modifiers in any order: "... in staging in April 2025 now".
         changed = True
         while changed:
@@ -191,6 +451,10 @@ class RuleBasedExtractor:
             if trailing and span is None:
                 span, prep = parse_date_expr(trailing["date"], reference_time), trailing["prep"]
                 core, changed = core[: trailing.start()], True
+            relative = RELATIVE_TRAILING_RE.search(core)
+            if relative and span is None and reference_time is not None:
+                span, prep = parse_relative_date(relative["date"], reference_time), "in"
+                core, changed = core[: relative.start()], True
             env = ENV_RE.search(core)
             if env:
                 context["environment"] = ENVIRONMENTS[env["env"].lower()]
@@ -199,76 +463,163 @@ class RuleBasedExtractor:
             if region:
                 context["region"] = region["region"].lower()
                 core, changed = core[: region.start()] + core[region.end():], True
-        core = core.strip(" ,")
+        core = FILLER_RE.sub("", " " + core).strip(" ,")
 
-        matched = self._match(core)
-        if not matched:
-            return []
-
-        results = []
-        for subject, subject_type, predicate, value, confidence, bounded in matched:
-            valid_from = valid_to = None
-            if span is not None:
-                prep_key = re.sub(r"\s+", " ", prep.lower())
-                if prep_key == "until":
-                    valid_to = span.start
-                else:
-                    valid_from = span.start
-                    if bounded and prep_key in ("in", "during", "on"):
-                        valid_to = span.end
-            results.append(ExtractedClaim(
-                subject=subject, subject_type=subject_type, predicate=predicate,
-                object_value=value, context=dict(context), valid_from=valid_from,
-                valid_to=valid_to, extraction_confidence=round(confidence * confidence_factor, 4),
-                dependencies=list(dependencies), raw_text=sentence,
+        matches = self._match(core, negated)
+        if not matches:
+            return Clause([])
+        factor = HEDGE_FACTOR if hedged else 1.0
+        claims = []
+        for m in matches:
+            valid_from, valid_to = self._window(span, prep, m.bounded, past,
+                                                negated or m.negated, reference_time)
+            claims.append(ExtractedClaim(
+                subject=m.subject, subject_type=m.subject_type, predicate=m.predicate,
+                object_value=m.value, context={**context, **(m.context or {})},
+                valid_from=valid_from, valid_to=valid_to,
+                extraction_confidence=round(m.confidence * factor, 4),
+                dependencies=list(dependencies), raw_text=raw_text, hedged=hedged,
+                negated=negated or m.negated, method="rule",
             ))
-        return results
+        return Clause(claims)
 
     @staticmethod
-    def _match(core: str) -> list[tuple[str, str, str, str, float, bool]]:
-        """Return (subject, subject_type, predicate, value, confidence, bounded) tuples."""
-        m = VERSION_RE.match(core)
+    def _strip_hedges(core: str) -> tuple[str, bool]:
+        stripped = HEDGE_RE.sub("", core.strip(), count=1)
+        hedged = stripped != core.strip()
+        core = " " + stripped
+        for pattern, replacement in ((HEDGE_TRAILING_RE, ""), (HEDGE_INNER_RE, ""),
+                                     (MODAL_BE_RE, " is ")):
+            core, count = pattern.subn(replacement, core)
+            hedged = hedged or count > 0
+        core, count = MODAL_VERB_RE.subn(lambda m: " " + _present(m["verb"]), core)
+        return core, hedged or count > 0
+
+    @staticmethod
+    def _strip_negation(core: str) -> tuple[str, bool]:
+        negated = False
+        for pattern, replacement in (
+            (NO_LONGER_RE, " "), (ANYMORE_RE, ""), (NOT_BE_RE, " is "),
+            (DO_NOT_RE, lambda m: " " + _present(m["verb"])),
+            (STOPPED_RE, lambda m: " " + _present(ING_BASE.get(m["verb"].lower(),
+                                                                m["verb"][:-3]))),
+        ):
+            core, count = pattern.subn(replacement, core)
+            negated = negated or count > 0
+        return core, negated
+
+    @staticmethod
+    def _strip_past(core: str) -> tuple[str, bool]:
+        core, adverbs = PAST_ADVERB_RE.subn("", core)
+        core, used_to = USED_TO_RE.subn(lambda m: " " + _present(m["verb"]), core)
+
+        def present(match: re.Match) -> str:
+            if not match["verb"]:
+                return " is "
+            return " " + PAST_VERBS[re.sub(r"\s+", " ", match["verb"].lower())]
+
+        core, verbs = PAST_VERB_RE.subn(present, core)
+        return core, bool(used_to or verbs)
+
+    @staticmethod
+    def _window(span: DateSpan | None, prep: str | None, bounded: bool, past: bool,
+                negated: bool, reference_time: datetime | None):
+        """valid_from and valid_to of a claim from its date phrase and tense."""
+        prep_key = re.sub(r"\s+", " ", prep.lower()) if prep else None
+        if past and not negated:
+            end = reference_time or utcnow()
+            if span is None:
+                return UNKNOWN_START, end
+            if prep_key in ("in", "during", "on"):
+                return span.start, span.end
+            if prep_key == "until":
+                return UNKNOWN_START, span.start
+            return span.start, end
+        if span is None:
+            return None, None
+        if prep_key == "until":
+            return (None, None) if negated else (None, span.start)
+        valid_to = span.end if bounded and prep_key in ("in", "during", "on") else None
+        return span.start, None if negated else valid_to
+
+    # -- patterns ----------------------------------------------------------------------
+
+    @staticmethod
+    def _match(core: str, negated: bool = False) -> list[Match]:
+        """The facts stated by a plain present-tense clause, tried in order."""
+        m = VERSION_RE.match(core) or VERSION_SWITCH_RE.match(core) \
+            or VERSION_AGENT_RE.match(core)
         if m:
             product = PRODUCTS[m["prod"].lower()]
-            return [(_clean_subject(m["subj"]), "system", f"uses_{product}_version",
-                     m["ver"], BASE_CONFIDENCE, bool(m["bounded"]))]
+            bounded = bool(m.groupdict().get("bounded"))
+            return [Match(_clean_subject(m["subj"]), "system", f"uses_{product}_version",
+                          m["ver"], bounded=bounded)]
+        m = VERSION_ANY_RE.match(core) if negated else None
+        if m:
+            product = PRODUCTS[m["prod"].lower()]
+            return [Match(_clean_subject(m["subj"]), "system", f"uses_{product}_version", "")]
 
         m = SUPPORTS_RE.match(core)
         if m:
-            return [(_clean_subject(m["subj"]), "system", "supports_library",
-                     m["lib"], BASE_CONFIDENCE, False)]
+            return [Match(_clean_subject(m["subj"]), "system", "supports_library", m["lib"])]
 
-        for pattern in OFFICE_RES:
+        m = OFFICE_OWN_RE.match(core)
+        if m:
+            return [Match(_clean_subject(m["subj"]), "person", "office_location",
+                          m["place"].strip())]
+        m = RESIDENCE_RE.match(core)
+        if m:
+            subject = _clean_subject(m["subj"])
+            kind = _subject_kind(subject)
+            predicate = ("lives_in" if kind == "person" and not m["office"]
+                         else "office_location")
+            return [Match(subject, kind, predicate, m["place"].strip())]
+        m = MOVED_OUT_RE.match(core)
+        if m:
+            return [Match(_clean_subject(m["subj"]), "person", "lives_in", m["place"].strip(),
+                          negated=True)]
+        for pattern in (WORKS_FROM_RE, TRANSFER_RE):
             m = pattern.match(core)
             if m:
-                return [(_clean_subject(m["subj"]), "person", "office_location",
-                         m["place"].strip(), BASE_CONFIDENCE, False)]
+                return [Match(_clean_subject(m["subj"]), "person", "office_location",
+                              m["place"].strip())]
 
         m = TEAM_RE.match(core)
         if m:
             team, dept = m["team"].strip(), m["dept"]
             value = f"{dept.strip()}/{team}" if dept else team
-            return [(_clean_subject(m["subj"]), "person", "works_in", value,
-                     BASE_CONFIDENCE, False)]
-
-        m = DEPARTMENT_RE.match(core)
+            return [Match(_clean_subject(m["subj"]), "person", "works_in", value)]
+        m = JOINED_UNIT_RE.match(core) or DEPARTMENT_RE.match(core)
         if m:
-            return [(_clean_subject(m["subj"]), "person", "works_in", m["dept"].strip(),
-                     BASE_CONFIDENCE, False)]
+            dept = re.sub(rf"\s+(?:{_UNIT})$", "", m["dept"].strip(), flags=re.I)
+            return [Match(_clean_subject(m["subj"]), "person", "works_in", dept)]
+        m = EMPLOY_RE.match(core)
+        if m:
+            return [Match(_clean_subject(m["subj"]), "person", "works_at", m["org"].strip())]
+        m = LEAVE_RE.match(core)
+        if m:
+            return [Match(_clean_subject(m["subj"]), "person", "works_at", m["org"].strip(),
+                          negated=True)]
+
+        m = PREFER_RE.match(core)
+        if m:
+            value = re.sub(r"^(?:a|an|the)\s+", "", m["val"].strip(), flags=re.I)
+            if value and len(value.split()) <= 6:
+                return [Match(_clean_subject(m["subj"]), "person", "prefers", value,
+                              context=_use_context(m["use"]))]
 
         m = SPEAKS_RE.match(core)
         if m:
             languages = [p.strip() for p in re.split(r",|\band\b|&", m["langs"]) if p.strip()]
-            return [(_clean_subject(m["subj"]), "person", "speaks_language", language,
-                     BASE_CONFIDENCE, False) for language in languages]
+            return [Match(_clean_subject(m["subj"]), "person", "speaks_language", language)
+                    for language in languages]
 
         m = BORN_RE.match(core)
         if m:
-            return [(_clean_subject(m["subj"]), "person", "born_in", m["place"].strip(),
-                     BASE_CONFIDENCE, False)]
+            return [Match(_clean_subject(m["subj"]), "person", "born_in", m["place"].strip())]
 
         m = GENERIC_RE.match(core)
         if m:
-            return [(_clean_subject(m["subj"]), "thing", slugify(m["attr"]), m["val"].strip(),
-                     GENERIC_CONFIDENCE, False)]
+            return [Match(_clean_subject(m["subj"]), "thing", slugify(m["attr"]),
+                          m["val"].strip(), confidence=GENERIC_CONFIDENCE)]
         return []

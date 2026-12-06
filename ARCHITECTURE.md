@@ -103,31 +103,34 @@ tried in this order and the first one that returns a decision wins.
 
 | # | Rule | Fires when | Action |
 |---|---|---|---|
-| 1 | `reject_invalid_interval` | The window ends on or before it starts | REJECT |
-| 2 | `reject_predates_entity` | Dated before the subject's `exists_from` | REJECT |
-| 3 | `corroborate_same_value` | A believed claim in the slot, valid at that time, has the same value | CORROBORATE |
-| 4 | `corroborate_less_specific` | The new value is a vaguer form of an existing one | CORROBORATE |
-| 5 | `refine_more_specific` | The new value is a more specific form of an existing one, and nothing else in the slot conflicts | REFINE |
-| 6 | `coexist_multi_valued` | The predicate is multi-valued and other values exist | COEXIST |
-| 7 | `reject_low_credibility` | A weak statement contradicts a believed claim (thresholds below) | REJECT |
-| 8 | `contradict_same_period` | Different value for the same period, neither clearly more credible | CONTRADICT (or COEXIST if the optional judge says compatible) |
-| 9 | `extend_same_value_backward` | Same value as the next later claim, observed earlier | CORROBORATE, start moved back |
-| 10 | `supersede_or_retroactive` | Single-valued, time-varying, a different value at a different time | SUPERSEDE if it becomes the latest, else RETROACTIVE_INSERT |
-| 11 | `coexist_different_context` | The same attribute has a value in another scope | COEXIST |
-| 12 | `add_new` | Nothing to reconcile with | ADD |
+| 1 | `end_negated_claim` | The statement is negated ("no longer uses 3.9", "left Flipkart"). It closes the believed slot claim it denies at the statement's date; with nothing to close it logs `negation_nothing_to_close`; hedged against a firm claim, too weak (`REJECT_RATIO`), or about a timeless fact it logs `negation_not_applied`. A negation is never stored as a claim | END |
+| 2 | `reject_invalid_interval` | The window ends on or before it starts | REJECT |
+| 3 | `reject_predates_entity` | Dated before the subject's `exists_from` | REJECT |
+| 4 | `corroborate_same_value` | A believed claim in the slot, valid at that time, has the same value | CORROBORATE |
+| 5 | `corroborate_less_specific` | The new value is a vaguer form of an existing one | CORROBORATE |
+| 6 | `refine_more_specific` | The new value is a more specific form of an existing one, and nothing else in the slot conflicts | REFINE |
+| 7 | `coexist_multi_valued` | The predicate is multi-valued and other values exist | COEXIST |
+| 8 | `reject_low_credibility` | A weak statement contradicts a believed claim (thresholds below) | REJECT |
+| 9 | `contradict_hedged_challenge` | The statement is hedged ("maybe", "probably"), the predicate is single-valued, and a conflicting target that is not hedged has higher effective confidence. Decided on the hedged flag, not a threshold | CONTRADICT (never SUPERSEDE) |
+| 10 | `contradict_same_period` | Different value for the same period, neither clearly more credible | CONTRADICT (or COEXIST if the optional judge says compatible) |
+| 11 | `extend_same_value_backward` | Same value as the next later claim, observed earlier | CORROBORATE, start moved back |
+| 12 | `supersede_or_retroactive` | Single-valued, time-varying, a different value at a different time | SUPERSEDE if it becomes the latest, else RETROACTIVE_INSERT |
+| 13 | `coexist_different_context` | The same attribute has a value in another scope | COEXIST |
+| 14 | `add_new` | Nothing to reconcile with | ADD |
 
 "Slot" means claims with the same subject, predicate and scope. "Targets" are the believed
 slot claims whose window contains the new claim's start (for a predicate that is not
-time-varying, every believed claim in the slot).
+time-varying, every believed claim in the slot). A claim counts as hedged when every
+statement supporting it was hedged (`ClaimEvidence.hedged`).
 
-Thresholds for rule 7 (`rules.py`):
+Thresholds for rule 8 (`rules.py`):
 
 - `ESTABLISHED_CONFIDENCE = 0.7` and `REJECT_RATIO = 0.5`: if the strongest conflicting
   claim has stored confidence ≥ 0.7 and the new statement's strength is under half of that
   claim's effective confidence, reject.
 - `MIN_CREDIBLE_STRENGTH = 0.3`: a statement weaker than 0.3 (and weaker than the claim it
   contradicts) can never overturn anything. It can still add new facts.
-- **Pooled support.** Rule 7 judges `candidate.credibility`: the statement's own strength,
+- **Pooled support.** Rule 8 judges `candidate.credibility`: the statement's own strength,
   or, if earlier statements of the same value were not believed on their own, the noisy-OR
   of all their independent sources together with this one (Decision 37). Three hearsay
   sources at 0.19 each pool to 0.47, enough to contest a claim at 0.81.
@@ -140,10 +143,10 @@ decision with that rule name and goes through the same code as a manual resoluti
 loser is retracted, never deleted). It is not in the `RULES` list because it settles an
 existing conflict instead of classifying a statement.
 
-"Same period" for rule 8 means: the predicate is not time-varying, or both claims have the
+"Same period" for rule 10 means: the predicate is not time-varying, or both claims have the
 same `valid_from`.
 
-The only place a language model can influence a decision is rule 8, through the optional
+The only place a language model can influence a decision is rule 10, through the optional
 `ConflictJudge`. It can turn a CONTRADICT into a COEXIST. No judge is configured by default.
 
 ## 4. Timeline insertion
@@ -272,7 +275,7 @@ sources, open conflicts, rejected challengers and the stale flag with its reason
   `LLMExtractor` asks a model for JSON and falls back to the rule-based extractor on any
   failure.
 - `ConflictJudge.judge(new, existing) -> CONTRADICTORY | COMPATIBLE | UNSURE`. Used only
-  by rule 8.
+  by rule 10.
 - `Embedder`: `HashingEmbedder` (words and character trigrams hashed into 512 dimensions)
   is the default. It is used to map unseen predicate names onto registered ones (threshold
   0.72, plus a distinctive-word guard, Decision 36) and for the search fallback. It is
@@ -357,7 +360,7 @@ behaviour correct.
 37. **Weak support accumulates through pooling, not revival.** When a statement arrives,
     the pipeline gathers stored claims with the same value, scope and covering window that
     were rejected by `reject_low_credibility` or retracted by the automatic policy, and
-    have not been pooled before. Rule 7 judges the noisy-OR of their sources and the new
+    have not been pooled before. Rule 8 judges the noisy-OR of their sources and the new
     one (each source once). If that passes, the new claim gets copies of their evidence
     and `DERIVED_FROM` edges to them; they keep their own status. Claims retracted by a
     person are never pooled: a human decision is final. Pooling requires the window of the

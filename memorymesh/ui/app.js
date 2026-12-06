@@ -509,6 +509,7 @@ function renderIngest(response) {
       <span class="pill outcome ${esc(r.outcome)}">${esc(r.outcome)}</span>
       <span class="pill action">${esc(r.decision.action)}</span>
       <code>${esc(r.decision.rule)}</code>
+      ${r.extraction_method && !failed ? ` · extracted by ${esc(r.extraction_method)}` : ""}
       ${r.claim_id ? ` · claim ${claimLink(r.claim_id)}` : ""}
       ${r.segment ? `<div class="meta">${seg}“${esc(r.segment.text)}”</div>` : ""}
       <div>${esc(r.decision.reason)}</div>

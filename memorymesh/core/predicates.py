@@ -70,8 +70,26 @@ DEFAULT_SPECS: tuple[PredicateSpec, ...] = (
     _version_predicate("postgres", "postgres", "postgresql", "pg"),
     _version_predicate("node", "node", "nodejs", "node.js"),
     PredicateSpec(
+        "lives_in", Cardinality.SINGLE, True, 730, ValueType.STRING,
+        "city or place a person lives in",
+        aliases=("residence", "home", "home_city", "resides_in", "city_of_residence"),
+        keywords=("live", "lives", "living", "reside", "resides", "residence", "home"),
+    ),
+    PredicateSpec(
+        "works_at", Cardinality.SINGLE, True, 730, ValueType.STRING,
+        "company or organisation a person works for",
+        aliases=("employer", "works_for", "employed_by", "employed_at", "company"),
+        keywords=("employer", "employed", "company", "job"),
+    ),
+    PredicateSpec(
+        "prefers", Cardinality.SINGLE, True, 365, ValueType.STRING,
+        "what a person prefers; one value per use (context 'use', e.g. use=frontend)",
+        aliases=("preference", "preferred", "likes"),
+        keywords=("prefer", "prefers", "preferred", "preference", "preferences"),
+    ),
+    PredicateSpec(
         "office_location", Cardinality.SINGLE, True, 730, ValueType.STRING,
-        "office a person is based in",
+        "office a person, team or system is based in",
         aliases=("based_in", "office", "located_in", "works_from"),
         keywords=("office", "based", "located", "location"),
     ),

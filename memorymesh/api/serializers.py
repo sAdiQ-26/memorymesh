@@ -6,7 +6,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from memorymesh.core.models import (
-    Claim, ClaimRevision, Conflict, DecisionLog, Dependency, Edge, Entity,
+    Action, Claim, ClaimRevision, Conflict, DecisionLog, Dependency, Edge, Entity,
 )
 from memorymesh.core.schemas import (
     ClaimDetail, ClaimOut, ConflictOut, DecisionOut, DependencyOut, EdgeOut, EvidenceOut,
@@ -43,6 +43,7 @@ def ingest_result_out(result: IngestResult) -> IngestResultOut:
         outcome=result.outcome,
         segment=SegmentOut(index=segment.index, of=segment.of, start=segment.start,
                            end=segment.end, text=segment.text) if segment else None,
+        extraction_method=result.method,
     )
 
 
@@ -53,13 +54,15 @@ def ingest_response(results: list[IngestResult]) -> IngestResponse:
         outcomes[result.outcome] = outcomes.get(result.outcome, 0) + 1
     # Results from one segment share one SegmentRef; a batch has one set per statement.
     segments = {id(r.segment): r for r in results if r.segment is not None}
-    failed = [r for r in segments.values() if r.claim is None]
+    # A negation that closed nothing stores no claim but was understood.
+    failed = [r for r in segments.values() if r.decision.action == Action.UNPARSED.value]
     understood = len(segments) - len(failed)
+    extraction = "complete" if not failed else "partial" if understood else "failed"
     return IngestResponse(
         results=[ingest_result_out(r) for r in results],
         summary=IngestSummary(
             segments=len(segments), understood=understood, not_understood=len(failed),
-            partial=bool(failed) and understood > 0, outcomes=outcomes,
+            partial=bool(failed) and understood > 0, extraction=extraction, outcomes=outcomes,
             retry_decision_ids=[r.decision.id for r in failed]),
     )
 

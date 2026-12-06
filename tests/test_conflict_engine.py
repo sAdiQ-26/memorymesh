@@ -28,13 +28,18 @@ def edges(session, type_: EdgeType):
 # --- rule order and purity ----------------------------------------------------
 
 def test_rules_run_in_the_documented_order():
+    # v2 item 3 added end_negated_claim (first: a negation never reaches the rules that
+    # store claims) and contradict_hedged_challenge (before the same-period and
+    # supersede rules, so a hedged statement can never replace a firmer claim).
     assert [r.name for r in RULES] == [
+        "end_negated_claim",
         "reject_invalid_interval", "reject_predates_entity", "corroborate_same_value",
         "corroborate_less_specific", "refine_more_specific", "coexist_multi_valued",
-        "reject_low_credibility", "contradict_same_period", "extend_same_value_backward",
+        "reject_low_credibility", "contradict_hedged_challenge",
+        "contradict_same_period", "extend_same_value_backward",
         "supersede_or_retroactive", "coexist_different_context", "add_new",
     ]
-    assert [d["order"] for d in ConflictEngine().describe()] == list(range(1, 13))
+    assert [d["order"] for d in ConflictEngine().describe()] == list(range(1, 15))
 
 
 def test_rules_are_pure_and_work_without_a_database():
@@ -278,7 +283,7 @@ def test_unknown_predicate_never_supersedes(ingest, session):
 
 def test_contradict_same_period_marks_both_contested(ingest, session):
     berlin = ingest("Alice's office is in Berlin.", "hr", "2025-02-01").claim
-    result = ingest("Alice is based in Munich.", "directory", "2025-02-01")
+    result = ingest("Alice's office is in Munich.", "directory", "2025-02-01")
     munich = result.claim
     assert result.decision.action == "CONTRADICT"
     assert (berlin.status, munich.status) == ("contested", "contested")
@@ -299,7 +304,7 @@ def test_timeless_predicate_conflicts_regardless_of_dates(ingest):
 
 def test_later_change_closes_a_contested_pair_without_resolving_it(ingest, timeline, session):
     ingest("Alice's office is in Berlin.", "hr", "2025-02-01")
-    ingest("Alice is based in Munich.", "directory", "2025-02-01")
+    ingest("Alice's office is in Munich.", "directory", "2025-02-01")
     result = ingest("Alice relocated to the Paris office", "hr", "2025-06-01")
     assert result.decision.action == "SUPERSEDE"
     assert timeline("Alice", "office_location") == [
@@ -317,7 +322,7 @@ def test_judge_can_downgrade_a_contradiction_to_coexistence(session, clock):
 
     pipeline = IngestionPipeline(session, judge=CompatibleJudge(), clock=clock)
     pipeline.ingest("Alice's office is in Berlin.", SOURCES["hr"], event_time="2025-02-01")
-    [result] = pipeline.ingest("Alice is based in Munich.", SOURCES["directory"],
+    [result] = pipeline.ingest("Alice's office is in Munich.", SOURCES["directory"],
                                event_time="2025-02-01")
     assert result.decision.action == "COEXIST"
     assert {c.status for c in session.scalars(select(Claim))} == {"active"}
@@ -331,7 +336,7 @@ def test_unsure_judge_leaves_the_contradiction_in_place(session, clock):
 
     pipeline = IngestionPipeline(session, judge=UnsureJudge(), clock=clock)
     pipeline.ingest("Alice's office is in Berlin.", SOURCES["hr"], event_time="2025-02-01")
-    [result] = pipeline.ingest("Alice is based in Munich.", SOURCES["directory"],
+    [result] = pipeline.ingest("Alice's office is in Munich.", SOURCES["directory"],
                                event_time="2025-02-01")
     assert result.decision.action == "CONTRADICT"
 
@@ -422,7 +427,7 @@ def test_every_state_change_appends_a_revision(ingest, session):
 @pytest.fixture()
 def contested(ingest, session):
     berlin = ingest("Alice's office is in Berlin.", "hr", "2025-02-01").claim
-    munich = ingest("Alice is based in Munich.", "directory", "2025-02-01").claim
+    munich = ingest("Alice's office is in Munich.", "directory", "2025-02-01").claim
     return berlin, munich, session.scalars(select(Conflict)).one()
 
 

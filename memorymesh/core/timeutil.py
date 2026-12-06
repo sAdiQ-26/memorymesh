@@ -62,6 +62,11 @@ def overlaps(
     return (a_to is None or b_from < a_to) and (b_to is None or a_from < b_to)
 
 
+# A claim known to have held up to some point, with no known start ("previously
+# lived in Pune") starts here. It stands for "unknown start", not a real date.
+UNKNOWN_START = datetime(1900, 1, 1)
+
+
 # --- natural-language date expressions -------------------------------------
 
 MONTHS = {
@@ -127,6 +132,51 @@ def parse_date_expr(text: str, reference: datetime | None = None) -> DateSpan | 
         except ValueError:
             continue
     return None
+
+
+# --- relative date expressions ("last month", "three weeks ago") -----------------
+
+_NUMBER_WORDS = {
+    "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+    "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+}
+_COUNT_RE = r"\d+|" + "|".join(sorted(_NUMBER_WORDS, key=len, reverse=True))
+RELATIVE_EXPR_RE = (
+    r"(?:yesterday|today|(?:last|this)\s+(?:week|month|year)"
+    rf"|(?:{_COUNT_RE})\s+(?:day|week|month|year)s?\s+ago)"
+)
+
+
+def parse_relative_date(text: str, reference: datetime) -> DateSpan | None:
+    """Resolve a relative date against `reference` (the statement's own date).
+
+    Days and weeks resolve to a day ("three weeks ago" = 21 days before), months and
+    years to the whole month or year ("last month", "two years ago").
+    """
+    phrase = re.sub(r"\s+", " ", text.strip().lower())
+    day = datetime(reference.year, reference.month, reference.day)
+    if phrase == "today":
+        return DateSpan(day, day + timedelta(days=1), "day")
+    if phrase == "yesterday":
+        return DateSpan(day - timedelta(days=1), day, "day")
+    match = re.fullmatch(rf"(?:(?P<which>last|this)|(?P<n>{_COUNT_RE}))\s+"
+                         r"(?P<unit>day|week|month|year)s?(?:\s+ago)?", phrase)
+    if not match:
+        return None
+    if match["which"]:
+        count = 1 if match["which"] == "last" else 0
+    else:
+        count = int(match["n"]) if match["n"].isdigit() else _NUMBER_WORDS[match["n"]]
+    unit = match["unit"]
+    if unit in ("day", "week"):
+        start = day - timedelta(days=count * (7 if unit == "week" else 1))
+        return DateSpan(start, start + timedelta(days=1), "day")
+    if unit == "month":
+        months = reference.year * 12 + reference.month - 1 - count
+        start, end = _month_span(months // 12, months % 12 + 1)
+        return DateSpan(start, end, "month")
+    year = reference.year - count
+    return DateSpan(datetime(year, 1, 1), datetime(year + 1, 1, 1), "year")
 
 
 def fmt(value: datetime | None) -> str:

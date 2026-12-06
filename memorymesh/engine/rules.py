@@ -11,7 +11,7 @@ from typing import Callable
 
 from memorymesh.core.models import Action
 from memorymesh.core.predicates import ValueRelation
-from memorymesh.core.timeutil import fmt
+from memorymesh.core.timeutil import contains, fmt
 from memorymesh.engine.temporal import plan_insertion
 from memorymesh.engine.types import Decision, RuleContext
 from memorymesh.extraction.base import Verdict
@@ -21,9 +21,61 @@ REJECT_RATIO = 0.5              # "weak" = under half the existing claim's effec
 ESTABLISHED_CONFIDENCE = 0.7    # "established" = stored confidence at or above this
 MIN_CREDIBLE_STRENGTH = 0.3     # below this a statement can add facts but never overturn one
 
+# Rule names of the three outcomes of a negated statement (all Action.END).
+END_RULE = "end_negated_claim"                  # closes the claim it denies
+NOTHING_TO_CLOSE_RULE = "negation_nothing_to_close"
+NOT_APPLIED_RULE = "negation_not_applied"       # hedged, too weak, or about a timeless fact
+
 
 def _describe(claims) -> str:
     return ", ".join(f"#{c.id} ({c.object_value})" for c in claims)
+
+
+def end_negated_claim(ctx: RuleContext) -> Decision | None:
+    """A negated statement ("no longer uses Python 3.9") is never stored as a fact.
+
+    It closes the believed claim it denies at the statement's date, if that claim is
+    in the same slot and holds on that date. Otherwise it is logged with no change:
+    there is nothing to close, or the negation is hedged against a firm claim, too weak
+    to overturn it, or about a fact that does not change over time.
+    """
+    c = ctx.candidate
+    if not c.negated:
+        return None
+    at = c.valid_from
+    denied = f"'{c.value}'" if c.value else "any value"
+    holding = [t for t in ctx.slot if contains(t.valid_from, t.valid_to, at)
+               and (not c.value or ctx.relation(t) == ValueRelation.SAME)]
+    closable = [t for t in holding if t.valid_from < at]
+    if not closable:
+        same_day = (f"; {_describe(holding)} starts on that same date, so there is no "
+                    "earlier period to close" if holding else "")
+        return Decision(
+            Action.END, NOTHING_TO_CLOSE_RULE,
+            f"negated, nothing to close: no believed claim of {denied} for "
+            f"{c.subject_name} '{ctx.spec.name}' on {fmt(at)}{same_day}; nothing was stored",
+        )
+    ids = [t.id for t in closable]
+    if not ctx.spec.time_varying:
+        why = f"'{ctx.spec.name}' does not change over time, so it cannot stop holding"
+    elif c.hedged and any(not ctx.is_hedged(t) for t in closable):
+        why = "the negation was stated with uncertainty and the claim was not"
+    else:
+        strongest = max(closable, key=lambda t: (ctx.effective_confidence(t, at), t.id))
+        effective = ctx.effective_confidence(strongest, at)
+        why = (f"source '{c.source_name}' (strength {c.credibility:.2f}) is under "
+               f"{REJECT_RATIO:.0%} of claim #{strongest.id}'s effective confidence "
+               f"{effective:.2f}" if c.credibility < REJECT_RATIO * effective else "")
+    if why:
+        return Decision(Action.END, NOT_APPLIED_RULE,
+                        f"negation not applied to {_describe(closable)}: {why}; "
+                        "nothing was changed", ids)
+    return Decision(
+        Action.END, END_RULE,
+        f"negated statement: closes {_describe(closable)} at {fmt(at)}; nothing new was "
+        "stored",
+        ids,
+    )
 
 
 def reject_invalid_interval(ctx: RuleContext) -> Decision | None:
@@ -128,6 +180,29 @@ def reject_low_credibility(ctx: RuleContext) -> Decision | None:
             ids,
         )
     return None
+
+
+def contradict_hedged_challenge(ctx: RuleContext) -> Decision | None:
+    """A hedged statement ("maybe ...") never replaces a firmer claim it conflicts with.
+
+    Decided on the hedged flag, not on a threshold: if the statement was hedged and a
+    conflicting believed claim was not, and that claim is the stronger of the two, both
+    are kept and marked contested instead of the newer one superseding.
+    """
+    c = ctx.candidate
+    if not c.hedged or not ctx.spec.single_valued:
+        return None
+    firm = [t for t in ctx.conflicting_targets if not ctx.is_hedged(t)
+            and ctx.effective_confidence(t, c.valid_from) > c.credibility]
+    if not firm:
+        return None
+    return Decision(
+        Action.CONTRADICT, "contradict_hedged_challenge",
+        f"'{c.value}' was stated with uncertainty and conflicts with firmer claim(s) "
+        f"{_describe(firm)}; a hedged statement does not replace a firmer one, so both "
+        "are marked contested",
+        [t.id for t in firm],
+    )
 
 
 def contradict_same_period(ctx: RuleContext) -> Decision | None:
@@ -250,6 +325,8 @@ class Rule:
 
 
 RULES: tuple[Rule, ...] = (
+    Rule("end_negated_claim", "END: a negation closes the claim it denies, or changes "
+         "nothing; never stored as a fact", end_negated_claim),
     Rule("reject_invalid_interval", "REJECT a window that ends before it starts",
          reject_invalid_interval),
     Rule("reject_predates_entity", "REJECT a claim dated before its subject existed",
@@ -263,6 +340,8 @@ RULES: tuple[Rule, ...] = (
          coexist_multi_valued),
     Rule("reject_low_credibility", "REJECT a weak source contradicting an established claim",
          reject_low_credibility),
+    Rule("contradict_hedged_challenge", "CONTRADICT: a hedged statement against a firmer "
+         "claim, never SUPERSEDE", contradict_hedged_challenge),
     Rule("contradict_same_period", "CONTRADICT: different values for the same period, no "
          "clear winner", contradict_same_period),
     Rule("extend_same_value_backward", "CORROBORATE and move a claim's start earlier",

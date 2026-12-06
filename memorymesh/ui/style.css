@@ -76,6 +76,8 @@ h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: v
 .pill.outcome.rejected { background: var(--rejected); }
 .pill.outcome.disputed { background: var(--contested); }
 .pill.outcome.unparsed, .pill.outcome.ambiguous { background: #8a929c; }
+.pill.outcome.ended { background: var(--superseded); }
+.pill.outcome.nothing_to_close { background: #8a929c; }
 .retry { display: flex; gap: 6px; margin-top: 6px; }
 .retry input { flex: 1; font: inherit; padding: 4px 6px; }
 .note { border-left: 3px solid var(--line); padding: 4px 10px; margin: 6px 0; font-size: 13px; }

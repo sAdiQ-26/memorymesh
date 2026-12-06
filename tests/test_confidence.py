@@ -61,7 +61,7 @@ def test_same_source_repeating_itself_is_not_corroboration(ingest):
 
 def test_contradiction_lowers_both_sides(ingest):
     berlin = ingest("Alice's office is in Berlin.", "hr", "2025-02-01").claim
-    munich = ingest("Alice is based in Munich.", "directory", "2025-02-01").claim
+    munich = ingest("Alice's office is in Munich.", "directory", "2025-02-01").claim
     expected = 0.8075 * (1 - 0.5 * 0.8075)
     assert berlin.confidence == pytest.approx(expected)
     assert munich.confidence == pytest.approx(expected)
@@ -69,7 +69,7 @@ def test_contradiction_lowers_both_sides(ingest):
 
 def test_corroborating_one_side_of_a_conflict_shifts_both(ingest):
     berlin = ingest("Alice's office is in Berlin.", "hr", "2025-02-01").claim
-    munich = ingest("Alice is based in Munich.", "directory", "2025-02-01").claim
+    munich = ingest("Alice's office is in Munich.", "directory", "2025-02-01").claim
     result = ingest("Alice works from the Berlin office", "wiki", "2025-02-01")
     assert result.decision.action == "CORROBORATE" and result.claim.id == berlin.id
     berlin_support = 1 - (1 - 0.8075) * (1 - 0.76)

@@ -92,7 +92,9 @@ def test_dependency_condition_is_extracted():
 
 @pytest.mark.parametrize("text, place", [
     ("Alice's office is in Berlin.", "Berlin"),
-    ("Alice is based in Munich.", "Munich"),
+    # Until v2 this case was "Alice is based in Munich." -> office_location. Since v2
+    # (decision D5) a person "based in" a place lives there; see the test below.
+    ("Alice is based in the Munich office.", "Munich"),
     ("Alice works from the Munich office", "Munich"),
     ("Alice relocated to the Paris office in June 2025", "Paris"),
 ])
@@ -101,6 +103,22 @@ def test_office_location_phrasings(text, place):
     assert (claim.subject, claim.predicate, claim.object_value) == (
         "Alice", "office_location", place)
     assert claim.subject_type == "person"
+
+
+@pytest.mark.parametrize("text, subject, predicate, place", [
+    ("Alice is based in Munich.", "Alice", "lives_in", "Munich"),
+    ("Rita lives in Delhi.", "Rita", "lives_in", "Delhi"),
+    ("Rita has moved to Bengaluru.", "Rita", "lives_in", "Bengaluru"),
+    ("Rita shifted to Pune.", "Rita", "lives_in", "Pune"),
+    ("Rita is staying in Goa.", "Rita", "lives_in", "Goa"),
+    # "office" stays for organisations, teams and systems (D5).
+    ("The Atlas team is based in Berlin.", "Atlas team", "office_location", "Berlin"),
+    ("Server K is based in Frankfurt.", "Server K", "office_location", "Frankfurt"),
+])
+def test_based_in_means_lives_in_for_people_and_office_otherwise(text, subject, predicate,
+                                                                 place):
+    claim = one(text)
+    assert (claim.subject, claim.predicate, claim.object_value) == (subject, predicate, place)
 
 
 def test_department_and_team_build_an_org_path():
@@ -278,3 +296,48 @@ def test_llm_judge_returns_verdict_and_unsure_on_failure():
     assert LLMConflictJudge(OpenAIClient("k", "m", post=compatible)).judge("a", "b") == (
         Verdict.COMPATIBLE)
     assert LLMConflictJudge(OpenAIClient("k", "m", post=broken)).judge("a", "b") == Verdict.UNSURE
+
+
+# --- v2: relative dates, extraction method labels --------------------------------
+
+@pytest.mark.parametrize("phrase, start, end", [
+    ("yesterday", datetime(2026, 11, 30), datetime(2026, 12, 1)),
+    ("today", datetime(2026, 12, 1), datetime(2026, 12, 2)),
+    ("three weeks ago", datetime(2026, 11, 10), datetime(2026, 11, 11)),
+    ("last week", datetime(2026, 11, 24), datetime(2026, 11, 25)),
+    ("last month", datetime(2026, 11, 1), datetime(2026, 12, 1)),
+    ("two months ago", datetime(2026, 10, 1), datetime(2026, 11, 1)),
+    ("last year", datetime(2025, 1, 1), datetime(2026, 1, 1)),
+])
+def test_relative_dates_resolve_against_the_statement_date(phrase, start, end):
+    from memorymesh.core.timeutil import parse_relative_date
+
+    span = parse_relative_date(phrase, datetime(2026, 12, 1, 15, 30))
+    assert (span.start, span.end) == (start, end)
+
+
+def test_relative_date_parser_returns_none_for_other_text():
+    from memorymesh.core.timeutil import parse_relative_date
+
+    assert parse_relative_date("soon", datetime(2026, 12, 1)) is None
+
+
+def test_extraction_method_is_labelled_rule_llm_or_fallback():
+    assert one("Server A uses Python 3.10.").method == "rule"
+
+    def answer(url, headers, body):
+        return {"choices": [{"message": {"content": """{"claims": [{
+            "subject": "Server A", "predicate": "uses_python_version", "object": "3.12",
+            "hedged": true, "negated": false}]}"""}}]}
+
+    [claim] = OpenAIExtractor("key", "some-model", post=answer).extract(
+        "Server A is probably on Python 3.12 now.")
+    assert claim.method == "llm" and claim.hedged is True and claim.negated is False
+
+    def broken(url, headers, body):
+        raise RuntimeError("network down")
+
+    [claim] = OpenAIExtractor("key", "some-model", post=broken).extract(
+        "Server A uses Python 3.10.")
+    assert claim.method == "fallback"
+

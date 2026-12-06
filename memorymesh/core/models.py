@@ -83,6 +83,7 @@ class Action(str, Enum):
     CONTRADICT = "CONTRADICT"
     REJECT = "REJECT"
     UNPARSED = "UNPARSED"
+    END = "END"  # a negated statement: closes a believed claim, or is logged with no change
     # Follow-on state changes, also written to the decision log
     MARK_STALE = "MARK_STALE"
     CLEAR_STALE = "CLEAR_STALE"
@@ -178,6 +179,12 @@ class ClaimEvidence(Base):
     extraction_confidence: Mapped[float] = mapped_column(Float)
     event_time: Mapped[datetime] = mapped_column(DateTime)
     recorded_at: Mapped[datetime] = mapped_column(DateTime)
+    # How the claim was read from the text (v2). Nullable so that databases created
+    # before v2 can gain these columns (see core/db.py); NULL means "not recorded".
+    extraction_method: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    hedged: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
+    span_start: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    span_end: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     claim: Mapped[Claim] = relationship(back_populates="evidence")
     source: Mapped[Source] = relationship(Source, lazy="joined")

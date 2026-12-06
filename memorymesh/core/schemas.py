@@ -71,7 +71,7 @@ class SegmentOut(BaseModel):
 
 
 Outcome = Literal["accepted", "corroborated", "superseded", "rejected", "disputed",
-                  "ambiguous", "unparsed"]
+                  "ended", "nothing_to_close", "ambiguous", "unparsed"]
 
 
 class IngestResultOut(BaseModel):
@@ -79,19 +79,24 @@ class IngestResultOut(BaseModel):
     claim_id: int | None
     follow_ups: list[DecisionOut]
     # accepted, corroborated, superseded (accepted, replacing an older value), rejected,
-    # disputed (contested), ambiguous or unparsed (nothing stored; retryable)
+    # disputed (contested), ambiguous or unparsed (nothing stored; retryable).
+    # A negated statement: ended (closed the claim it denies), nothing_to_close, or
+    # rejected (not applied); none of them stores a claim.
     outcome: Outcome
     segment: SegmentOut | None = None
+    extraction_method: str | None = None  # rule, llm, fallback; failed if nothing extracted
 
 
 class IngestSummary(BaseModel):
     """How much of the input was understood. `partial` is true when some segments
-    were stored and others were not understood."""
+    were understood and others were not. `extraction` says the same in one word:
+    complete, partial or failed."""
 
     segments: int
     understood: int
     not_understood: int
     partial: bool
+    extraction: Literal["complete", "partial", "failed"]
     outcomes: dict[str, int]
     retry_decision_ids: list[int]   # UNPARSED rows: POST /ingest/retry/{id}
 

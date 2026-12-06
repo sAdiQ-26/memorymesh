@@ -204,7 +204,7 @@ def test_entities_upsert_list_and_timeline(client, canonical):
 
 def test_conflicts_list_and_resolve(client):
     post(client, "Alice's office is in Berlin.", HR, "2025-02-01T00:00:00")
-    second = post(client, "Alice is based in Munich.", DIRECTORY, "2025-02-01T00:00:00")
+    second = post(client, "Alice's office is in Munich.", DIRECTORY, "2025-02-01T00:00:00")
     assert second[0]["decision"]["action"] == "CONTRADICT"
 
     conflicts = client.get("/conflicts").json()

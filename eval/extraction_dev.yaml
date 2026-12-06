@@ -1,0 +1,168 @@
+# Development set for the rule-based extractor (v2, item 3).
+#
+# Written before the item 3 extraction rules, and used to develop them. It is NOT a
+# measure of how well the rules generalise: the same person wrote the sentences and
+# the rules. The independent check is eval/heldout_sadiq.jsonl, run once.
+#
+# Each item: the sentence, an optional reference date `ref` for relative dates
+# (default 2026-12-01), and the claims the extractor should return. A claim lists
+# subject, predicate, value, and only where they apply: context, hedged, negated,
+# valid_from, valid_to ("unknown" = start not known). An item with no claims gives
+# the expected `problem` (unparsed or ambiguous).
+#
+# Scoring (eval/extraction.py): an item is correct when the extracted claims match
+# the expected ones exactly (as a set), dates included.
+
+default_ref: 2026-12-01
+
+items:
+  # --- residence (person subjects: lives_in) --------------------------------------
+  - {text: "Priya lives in Chennai.", tag: residence,
+     claims: [{subject: Priya, predicate: lives_in, value: Chennai}]}
+  - {text: "Arjun is based in Hyderabad.", tag: residence,
+     claims: [{subject: Arjun, predicate: lives_in, value: Hyderabad}]}
+  - {text: "Meera moved to Jaipur last month.", tag: residence,
+     claims: [{subject: Meera, predicate: lives_in, value: Jaipur, valid_from: 2026-11-01}]}
+  - {text: "Kabir shifted to Indore in March 2026.", tag: residence,
+     claims: [{subject: Kabir, predicate: lives_in, value: Indore, valid_from: 2026-03-01}]}
+  - {text: "Sana is staying in Goa.", tag: residence,
+     claims: [{subject: Sana, predicate: lives_in, value: Goa}]}
+  - {text: "Rohan has relocated to Lucknow.", tag: residence,
+     claims: [{subject: Rohan, predicate: lives_in, value: Lucknow}]}
+  - {text: "Ishaan resides in Mysuru.", tag: residence,
+     claims: [{subject: Ishaan, predicate: lives_in, value: Mysuru}]}
+  - {text: "Tara previously lived in Pune.", tag: residence,
+     claims: [{subject: Tara, predicate: lives_in, value: Pune, valid_from: unknown,
+               valid_to: 2026-12-01}]}
+  - {text: "Dev used to live in Surat.", tag: residence,
+     claims: [{subject: Dev, predicate: lives_in, value: Surat, valid_from: unknown,
+               valid_to: 2026-12-01}]}
+  - {text: "Nikhil moved from Delhi to Gurgaon.", tag: residence,
+     claims: [{subject: Nikhil, predicate: lives_in, value: Gurgaon}]}
+  - {text: "The Atlas team is based in Berlin.", tag: residence,
+     claims: [{subject: Atlas team, predicate: office_location, value: Berlin}]}
+  - {text: "Server K is based in Frankfurt.", tag: residence,
+     claims: [{subject: Server K, predicate: office_location, value: Frankfurt}]}
+  - {text: "Lata moved to the Chennai office.", tag: residence,
+     claims: [{subject: Lata, predicate: office_location, value: Chennai}]}
+
+  # --- employment (works_at; teams and departments stay works_in) -----------------
+  - {text: "Farah works at Infosys.", tag: employment,
+     claims: [{subject: Farah, predicate: works_at, value: Infosys}]}
+  - {text: "Vikram joined Razorpay in 2025.", tag: employment,
+     claims: [{subject: Vikram, predicate: works_at, value: Razorpay, valid_from: 2025-01-01}]}
+  - {text: "Anil worked at Wipro in 2023.", tag: employment,
+     claims: [{subject: Anil, predicate: works_at, value: Wipro, valid_from: 2023-01-01,
+               valid_to: 2024-01-01}]}
+  - {text: "Leela is employed by Tata Steel.", tag: employment,
+     claims: [{subject: Leela, predicate: works_at, value: Tata Steel}]}
+  - {text: "Omar is a data engineer at Swiggy.", tag: employment,
+     claims: [{subject: Omar, predicate: works_at, value: Swiggy}]}
+  - {text: "Zoya left Flipkart.", tag: employment,
+     claims: [{subject: Zoya, predicate: works_at, value: Flipkart, negated: true}]}
+  - {text: "Bob joined the Engineering department.", tag: employment,
+     claims: [{subject: Bob, predicate: works_in, value: Engineering}]}
+  - {text: "Kavya started working at Freshworks two months ago.", tag: employment,
+     claims: [{subject: Kavya, predicate: works_at, value: Freshworks, valid_from: 2026-10-01}]}
+  - {text: "Rahul no longer works at Ola.", tag: employment,
+     claims: [{subject: Rahul, predicate: works_at, value: Ola, negated: true}]}
+
+  # --- preferences (prefers; "for X" becomes the context use=x) --------------------
+  - {text: "Asha prefers Rust for systems programming.", tag: preference,
+     claims: [{subject: Asha, predicate: prefers, value: Rust,
+               context: {use: systems programming}}]}
+  - {text: "Ben prefers Python for data analysis.", tag: preference,
+     claims: [{subject: Ben, predicate: prefers, value: Python, context: {use: data analysis}}]}
+  - {text: "Chloe prefers dark mode.", tag: preference,
+     claims: [{subject: Chloe, predicate: prefers, value: dark mode}]}
+  - {text: "Deepak likes Go for backend services.", tag: preference,
+     claims: [{subject: Deepak, predicate: prefers, value: Go, context: {use: backend}}]}
+  - {text: "Esha would rather use Vue for frontend work.", tag: preference,
+     claims: [{subject: Esha, predicate: prefers, value: Vue, context: {use: frontend}}]}
+  - {text: "Faisal's favourite language is Kotlin.", tag: preference,
+     claims: [{subject: Faisal, predicate: favourite_language, value: Kotlin}]}
+  - {text: "I think Gita prefers tea over coffee.", tag: preference,
+     claims: [{subject: Gita, predicate: prefers, value: tea, hedged: true}]}
+  - {text: "Hari loves Haskell for compilers.", tag: preference,
+     claims: [{subject: Hari, predicate: prefers, value: Haskell, context: {use: compilers}}]}
+
+  # --- software and versions ---------------------------------------------------------
+  - {text: "Server M upgraded to Python 3.13.", tag: version,
+     claims: [{subject: Server M, predicate: uses_python_version, value: "3.13"}]}
+  - {text: "We upgraded Server N to Postgres 17 last week.", tag: version,
+     claims: [{subject: Server N, predicate: uses_postgres_version, value: "17",
+               valid_from: 2026-11-24}]}
+  - {text: "The billing service is now on Node 22.", tag: version,
+     claims: [{subject: billing service, predicate: uses_node_version, value: "22"}]}
+  - {text: "Server P switched from Python 3.9 to Python 3.11.", tag: version,
+     claims: [{subject: Server P, predicate: uses_python_version, value: "3.11"}]}
+  - {text: "Server P2 switched from Python 3.9 to 3.11.", tag: version,
+     claims: [{subject: Server P2, predicate: uses_python_version, value: "3.11"}]}
+  - {text: "Cluster Q runs on PostgreSQL 15 in production.", tag: version,
+     claims: [{subject: Cluster Q, predicate: uses_postgres_version, value: "15",
+               context: {environment: production}}]}
+  - {text: "Server R stopped using Node 16.", tag: negation,
+     claims: [{subject: Server R, predicate: uses_node_version, value: "16", negated: true}]}
+  - {text: "Server S no longer runs Python 3.8.", tag: negation,
+     claims: [{subject: Server S, predicate: uses_python_version, value: "3.8", negated: true}]}
+  - {text: "Server T doesn't use Postgres anymore.", tag: negation,
+     claims: [{subject: Server T, predicate: uses_postgres_version, value: "", negated: true}]}
+  - {text: "Probably Server U runs Python 3.10.", tag: hedge,
+     claims: [{subject: Server U, predicate: uses_python_version, value: "3.10", hedged: true}]}
+  - {text: "Server V might be running Node 20.", tag: hedge,
+     claims: [{subject: Server V, predicate: uses_node_version, value: "20", hedged: true}]}
+
+  # --- dates -------------------------------------------------------------------------
+  - {text: "Since January 2025, Server W uses Python 3.12.", tag: date,
+     claims: [{subject: Server W, predicate: uses_python_version, value: "3.12",
+               valid_from: 2025-01-01}]}
+  - {text: "Yesterday Nina moved to Kochi.", tag: date,
+     claims: [{subject: Nina, predicate: lives_in, value: Kochi, valid_from: 2026-11-30}]}
+  - {text: "Three weeks ago Server X migrated to Python 3.12.", tag: date,
+     claims: [{subject: Server X, predicate: uses_python_version, value: "3.12",
+               valid_from: 2026-11-10}]}
+  - {text: "Omkar joined Zoho on 2026-02-15.", tag: date,
+     claims: [{subject: Omkar, predicate: works_at, value: Zoho, valid_from: 2026-02-15}]}
+
+  # --- several facts in one sentence -------------------------------------------------
+  - {text: "Priyanka lives in Delhi and works at Paytm.", tag: multi,
+     claims: [{subject: Priyanka, predicate: lives_in, value: Delhi},
+              {subject: Priyanka, predicate: works_at, value: Paytm}]}
+  - {text: "Server Y runs Python 3.11 and Postgres 14.", tag: multi,
+     claims: [{subject: Server Y, predicate: uses_python_version, value: "3.11"},
+              {subject: Server Y, predicate: uses_postgres_version, value: "14"}]}
+  - {text: "Jai speaks Hindi and Marathi.", tag: multi,
+     claims: [{subject: Jai, predicate: speaks_language, value: Hindi},
+              {subject: Jai, predicate: speaks_language, value: Marathi}]}
+  - {text: "Lena moved to Oslo; she now works at Equinor.", tag: multi,
+     claims: [{subject: Lena, predicate: lives_in, value: Oslo},
+              {subject: Lena, predicate: works_at, value: Equinor}]}
+  - {text: "Server Z uses Python 3.12, but Server AA uses Python 3.10.", tag: multi,
+     claims: [{subject: Server Z, predicate: uses_python_version, value: "3.12"},
+              {subject: Server AA, predicate: uses_python_version, value: "3.10"}]}
+  - {text: "Mohan prefers Java for Android apps and Swift for iOS apps.", tag: multi,
+     claims: [{subject: Mohan, predicate: prefers, value: Java, context: {use: android apps}},
+              {subject: Mohan, predicate: prefers, value: Swift, context: {use: ios apps}}]}
+
+  # --- hedging -------------------------------------------------------------------------
+  - {text: "Maybe Rita is based in Bengaluru.", tag: hedge,
+     claims: [{subject: Rita, predicate: lives_in, value: Bengaluru, hedged: true}]}
+  - {text: "Apparently Kunal works at Meesho.", tag: hedge,
+     claims: [{subject: Kunal, predicate: works_at, value: Meesho, hedged: true}]}
+  - {text: "Sam is possibly staying in Shimla.", tag: hedge,
+     claims: [{subject: Sam, predicate: lives_in, value: Shimla, hedged: true}]}
+  - {text: "Rita's favourite city is Goa, I guess.", tag: hedge,
+     claims: [{subject: Rita, predicate: favourite_city, value: Goa, hedged: true}]}
+
+  # --- negation ------------------------------------------------------------------------
+  - {text: "Rita is not based in Delhi anymore.", tag: negation,
+     claims: [{subject: Rita, predicate: lives_in, value: Delhi, negated: true}]}
+  - {text: "Ajay doesn't live in Noida.", tag: negation,
+     claims: [{subject: Ajay, predicate: lives_in, value: Noida, negated: true}]}
+
+  # --- not statements, or not clear who they are about -------------------------------
+  - {text: "Where does Rita live?", tag: unsupported, claims: [], problem: unparsed}
+  - {text: "Please remember to call Rita.", tag: unsupported, claims: [], problem: unparsed}
+  - {text: "It moved to Python 3.12.", tag: unsupported, claims: [], problem: ambiguous}
+  - {text: "The weather in Delhi is hot.", tag: unsupported, claims: [], problem: unparsed}
+  - {text: "They live in Pune.", tag: unsupported, claims: [], problem: ambiguous}

@@ -129,7 +129,7 @@ def test_unscoped_query_returns_every_scope(scoped, query):
 
 def test_contested_answer_carries_its_conflict(ingest, query):
     ingest("Alice's office is in Berlin.", "hr", "2025-02-01")
-    ingest("Alice is based in Munich.", "directory", "2025-02-01")
+    ingest("Alice's office is in Munich.", "directory", "2025-02-01")
     result = query.get("Alice", "office_location")
     assert result.answer.status == "contested"
     assert result.answer.value == "Berlin"  # tie: the incumbent is listed first
@@ -143,7 +143,7 @@ def test_contested_answer_carries_its_conflict(ingest, query):
 
 def test_resolved_conflict_is_no_longer_reported(ingest, query, pipeline):
     ingest("Alice's office is in Berlin.", "hr", "2025-02-01")
-    ingest("Alice is based in Munich.", "directory", "2025-02-01")
+    ingest("Alice's office is in Munich.", "directory", "2025-02-01")
     conflict_id = query.get("Alice", "office_location").open_conflicts[0].conflict_id
     pipeline.resolve_conflict(conflict_id, "keep_b")
     result = query.get("Alice", "office_location")

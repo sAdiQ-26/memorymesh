@@ -21,7 +21,7 @@ from memorymesh.extraction.rule_based import RuleBasedExtractor
 
 from tests.conftest import SOURCES
 
-MIXED = ("Vega uses Python 3.12. Maya prefers TypeScript for frontend development. "
+MIXED = ("Vega uses Python 3.12. Maya has strong opinions about frontend frameworks. "
          "She moved to Pune.")
 
 
@@ -73,7 +73,7 @@ def test_mixed_input_logs_one_row_per_segment(pipeline, session):
     logs = session.scalars(select(DecisionLog).order_by(DecisionLog.id)).all()
     assert [(log.action, log.rule) for log in logs] == [
         ("ADD", "add_new"), ("UNPARSED", UNPARSED_RULE), ("UNPARSED", AMBIGUOUS_RULE)]
-    assert logs[1].input_text == "Maya prefers TypeScript for frontend development."
+    assert logs[1].input_text == "Maya has strong opinions about frontend frameworks."
     assert logs[2].input_text == "She moved to Pune."
     assert "segment 2 of 3" in logs[1].reason and "nothing was stored" in logs[1].reason
     assert [c.object_value for c in session.scalars(select(Claim))] == ["3.12"]
@@ -88,6 +88,9 @@ def test_mixed_input_logs_one_row_per_segment(pipeline, session):
     ("REJECT", "reject_low_credibility", "rejected"),
     ("CONTRADICT", "contradict_same_period", "disputed"),
     ("UNPARSED", UNPARSED_RULE, "unparsed"), ("UNPARSED", AMBIGUOUS_RULE, "ambiguous"),
+    ("CONTRADICT", "contradict_hedged_challenge", "disputed"),
+    ("END", "end_negated_claim", "ended"), ("END", "negation_nothing_to_close", "nothing_to_close"),
+    ("END", "negation_not_applied", "rejected"),
 ])
 def test_every_decision_maps_to_an_outcome(action, rule, outcome):
     assert outcome_of(DecisionLog(action=action, rule=rule)) == outcome
@@ -156,11 +159,13 @@ def test_api_reports_partial_success_and_retries(client):
     response = client.post("/ingest", json=body).json()
     assert [r["outcome"] for r in response["results"]] == ["accepted", "unparsed", "ambiguous"]
     assert response["results"][1]["segment"] == {
-        "index": 2, "of": 3, "start": 23, "end": 72,
-        "text": "Maya prefers TypeScript for frontend development."}
+        "index": 2, "of": 3, "start": 23, "end": 74,
+        "text": "Maya has strong opinions about frontend frameworks."}
     summary = response["summary"]
     assert summary["segments"] == 3 and summary["understood"] == 1
     assert summary["not_understood"] == 2 and summary["partial"] is True
+    assert summary["extraction"] == "partial"
+    assert [r["extraction_method"] for r in response["results"]] == ["rule", "failed", "failed"]
     assert summary["outcomes"] == {"accepted": 1, "unparsed": 1, "ambiguous": 1}
     unparsed_id, ambiguous_id = summary["retry_decision_ids"]
 
@@ -179,6 +184,7 @@ def test_api_single_unparsed_statement_is_not_partial(client):
     body = {"text": "Nothing to see here.", "source": {"name": "notes", "kind": "document"}}
     summary = client.post("/ingest", json=body).json()["summary"]
     assert summary["not_understood"] == 1 and summary["partial"] is False
+    assert summary["extraction"] == "failed"
 
 
 def test_batch_counts_segments_per_statement(client):
@@ -191,6 +197,25 @@ def test_batch_counts_segments_per_statement(client):
 def test_agent_remember_lists_what_it_did_not_understand(session, clock):
     result = MemoryTools(session, clock=clock).remember(MIXED, source="notes", kind="document")
     assert [d["outcome"] for d in result["decisions"]] == ["accepted", "unparsed", "ambiguous"]
-    assert result["not_understood"] == ["Maya prefers TypeScript for frontend development.",
+    assert result["not_understood"] == ["Maya has strong opinions about frontend frameworks.",
                                         "She moved to Pune."]
     assert result["partial"] is True
+
+
+def test_negation_with_nothing_to_close_counts_as_understood(client):
+    body = {"text": "Server Q no longer uses Python 3.9.", "source": {"name": "notes"}}
+    response = client.post("/ingest", json=body).json()
+    [result] = response["results"]
+    assert result["outcome"] == "nothing_to_close" and result["claim_id"] is None
+    summary = response["summary"]
+    assert (summary["understood"], summary["not_understood"]) == (1, 0)
+    assert summary["extraction"] == "complete" and summary["retry_decision_ids"] == []
+    assert result["decision"]["new_claim_id"] is None
+    assert [n for n in client.get("/graph").json()["nodes"] if n["data"]["kind"] == "claim"] == []
+
+
+def test_agent_does_not_list_a_negation_as_not_understood(session, clock):
+    tools = MemoryTools(session, clock=clock)
+    result = tools.remember("Server Q no longer uses Python 3.9.", source="notes")
+    assert [d["outcome"] for d in result["decisions"]] == ["nothing_to_close"]
+    assert result["not_understood"] == [] and result["partial"] is False
