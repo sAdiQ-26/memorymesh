@@ -1,0 +1,291 @@
+# MemoryMesh decision benchmark.
+#
+# Each sequence starts from an empty memory. Each step is
+#   [text, source, when, expected action]            or
+#   [text, source, when, expected action, {extras}]
+# `when` is the event time and the record time unless extras set recorded_at.
+# Extras may also set valid_to and context.
+#
+# The expected action is what a correct system should decide, written by hand before
+# the runner was run. It is not copied from the system's output. Labels follow the
+# behaviour defined in ARCHITECTURE.md (for example: an unregistered predicate is
+# multi-valued, so a second value coexists; a weak source can add a new fact).
+#
+# Splits:
+#   core        sentence shapes the rule-based extractor is designed to read
+#   paraphrase  natural wordings of the same facts outside those shapes
+#
+# Caveat: the same author wrote the rules and these labels. Treat the core split as a
+# regression and coverage check, not an independent accuracy estimate.
+
+sources:
+  wiki:      {name: ops wiki,         kind: document,        reliability: 0.8}   # 0.76
+  log:       {name: deploy log,       kind: log,             reliability: 0.9}   # 0.855
+  monitor:   {name: monitoring agent, kind: api,             reliability: 0.85}  # 0.8075
+  hr:        {name: hr system,        kind: api,             reliability: 0.85}  # 0.8075
+  directory: {name: office directory, kind: document,        reliability: 0.85}  # 0.8075
+  cmdb:      {name: cmdb,             kind: api,             reliability: 0.9}   # 0.855
+  user:      {name: user,             kind: user_statement,  reliability: 0.8}   # 0.76
+  bot:       {name: inference bot,    kind: agent_inference, reliability: 0.5}   # 0.475
+  rumor1:    {name: rumor one,        kind: hearsay,         reliability: 0.2}   # 0.19
+  rumor2:    {name: rumor two,        kind: hearsay,         reliability: 0.2}
+  rumor3:    {name: rumor three,      kind: hearsay,         reliability: 0.2}
+
+sequences:
+  # ---------------------------------------------------------------- core
+  - id: supersede-python
+    split: core
+    steps:
+      - ["Server A uses Python 3.10.", wiki, 2025-01-15, ADD]
+      - ["Server A migrated to Python 3.12.", log, 2025-06-01, SUPERSEDE]
+
+  - id: retroactive-split
+    split: core
+    steps:
+      - ["Server B uses Python 3.10.", wiki, 2025-01-15, ADD]
+      - ["Server B migrated to Python 3.12.", log, 2025-06-01, SUPERSEDE]
+      - ["Server B briefly ran Python 3.11 in April 2025.", log, 2025-07-10, RETROACTIVE_INSERT]
+
+  - id: retroactive-before-first
+    split: core
+    steps:
+      - ["Server C uses Python 3.11.", wiki, 2025-03-01, ADD]
+      - ["Server C uses Python 3.9 since January 2025.", log, 2025-04-01, RETROACTIVE_INSERT]
+
+  - id: corroborate-three-sources
+    split: core
+    steps:
+      - ["Server D uses Python 3.11.", wiki, 2025-03-01, ADD]
+      - ["Server D uses Python 3.11.", log, 2025-03-05, CORROBORATE]
+      - ["Server D runs Python 3.11.", monitor, 2025-03-09, CORROBORATE]
+
+  - id: corroborate-less-specific
+    split: core
+    steps:
+      - ["Server E uses Python 3.11.4.", log, 2025-02-01, ADD]
+      - ["Server E uses Python 3.11.", wiki, 2025-02-10, CORROBORATE]
+
+  - id: refine-version
+    split: core
+    steps:
+      - ["Server F uses Python 3.", wiki, 2025-02-01, ADD]
+      - ["Server F uses Python 3.12.", log, 2025-02-10, REFINE]
+
+  - id: refine-org-path
+    split: core
+    steps:
+      - ["Bob works in Engineering.", hr, 2025-03-15, ADD]
+      - ["Bob works on the Platform team in Engineering.", hr, 2025-05-20, REFINE]
+
+  - id: coexist-languages
+    split: core
+    steps:
+      - ["Carol speaks English.", hr, 2025-01-10, ADD]
+      - ["Carol speaks German.", directory, 2025-02-10, COEXIST]
+
+  - id: coexist-libraries
+    split: core
+    steps:
+      - ["Server G supports requests.", wiki, 2025-01-10, ADD]
+      - ["Server G supports numpy.", wiki, 2025-01-12, COEXIST]
+
+  - id: coexist-scopes
+    split: core
+    steps:
+      - ["Orders DB uses Postgres 16 in staging.", wiki, 2025-03-01, ADD]
+      - ["Orders DB uses Postgres 14 in production.", log, 2025-03-01, COEXIST]
+      - ["Orders DB uses Postgres 16 in staging.", log, 2025-03-04, CORROBORATE]
+
+  - id: contradict-office
+    split: core
+    steps:
+      - ["Alice's office is in Berlin.", hr, 2025-02-01, ADD]
+      - ["Alice's office is in Munich.", directory, 2025-02-01, CONTRADICT]
+
+  - id: contradict-timeless
+    split: core
+    steps:
+      - ["Dave was born in Lisbon.", hr, 2025-01-01, ADD]
+      - ["Dave was born in Porto.", directory, 2025-03-01, CONTRADICT]
+
+  - id: corroborate-timeless
+    split: core
+    steps:
+      - ["Erin was born in Lyon.", hr, 2025-01-01, ADD]
+      - ["Erin was born in Lyon.", directory, 2025-04-01, CORROBORATE]
+
+  - id: credible-weaker-source-contests
+    split: core
+    steps:
+      - ["Ivy's office is in Dublin.", hr, 2025-02-01, ADD]
+      - ["Ivy's office is in Cork.", bot, 2025-02-01, CONTRADICT]
+
+  - id: reject-hearsay
+    split: core
+    steps:
+      - ["Server H uses Python 3.12.", log, 2025-01-10, ADD]
+      - ["I heard Server H runs Python 2.7.", rumor1, 2025-01-20, REJECT]
+
+  - id: hearsay-can-add
+    split: core
+    steps:
+      - ["I heard Server I runs Python 3.8.", rumor1, 2025-01-20, ADD]
+
+  - id: reject-invalid-window
+    split: core
+    steps:
+      - ["Server J uses Python 3.9.", wiki, 2024-02-01, REJECT, {valid_to: 2024-01-01}]
+
+  - id: reject-before-entity-existed
+    split: core
+    entities:
+      - {name: Server K, exists_from: 2025-03-01}
+    steps:
+      - ["Server K uses Python 3.10.", wiki, 2025-01-01, REJECT]
+      - ["Server K uses Python 3.11.", wiki, 2025-03-05, ADD]
+
+  - id: pooled-weak-support
+    split: core
+    steps:
+      - ["Gina's office is in Rome.", hr, 2025-02-01, ADD]
+      - ["Gina's office is in Milan.", rumor1, 2025-02-01, REJECT]
+      - ["Gina's office is in Milan.", rumor2, 2025-02-01, REJECT]
+      - ["Gina's office is in Milan.", rumor3, 2025-02-01, CONTRADICT]
+
+  - id: office-move
+    split: core
+    steps:
+      - ["Hank's office is in London.", hr, 2025-01-01, ADD]
+      - ["Hank moved to the Paris office.", hr, 2025-06-01, SUPERSEDE]
+      - ["Hank is based in Paris.", directory, 2025-06-10, CORROBORATE]
+
+  - id: extend-backward
+    split: core
+    steps:
+      - ["Frank's office is in Oslo.", hr, 2025-05-01, ADD]
+      - ["Frank's office is in Oslo.", directory, 2025-03-01, CORROBORATE, {recorded_at: 2025-06-01}]
+
+  - id: department-change
+    split: core
+    steps:
+      - ["Jack works in Sales.", hr, 2025-01-01, ADD]
+      - ["Jack joined the Marketing department.", hr, 2025-04-01, SUPERSEDE]
+
+  - id: node-upgrade
+    split: core
+    steps:
+      - ["Server L runs Node 18.", wiki, 2025-01-01, ADD]
+      - ["Server L was upgraded to Node 20.", log, 2025-05-01, SUPERSEDE]
+      - ["Server L uses Node 20.", monitor, 2025-05-03, CORROBORATE]
+
+  - id: postgres-product-aliases
+    split: core
+    steps:
+      - ["Server M uses PostgreSQL 15.", cmdb, 2025-01-01, ADD]
+      - ["Server M runs pg 15.", log, 2025-01-05, CORROBORATE]
+
+  - id: unregistered-attribute
+    split: core
+    steps:
+      - ["Server N's owner is Alice.", wiki, 2025-01-01, ADD]
+      - ["Server N's owner is Bob.", wiki, 2025-02-01, COEXIST]
+
+  - id: environment-scoped-change
+    split: core
+    steps:
+      - ["Billing DB uses Postgres 14 in production.", cmdb, 2025-01-01, ADD]
+      - ["Billing DB uses Postgres 15 in staging.", cmdb, 2025-02-01, COEXIST]
+      - ["Billing DB was upgraded to Postgres 15 in production.", log, 2025-04-01, SUPERSEDE]
+
+  - id: user-statement-supersedes
+    split: core
+    steps:
+      - ["Server O uses Python 3.9.", wiki, 2024-06-01, ADD]
+      - ["Server O now runs Python 3.11.", user, 2025-02-01, SUPERSEDE]
+
+  # ---------------------------------------------------------------- paraphrase
+  - id: para-is-on-these-days
+    split: paraphrase
+    steps:
+      - ["Server P is on Python 3.10 these days.", wiki, 2025-01-15, ADD]
+
+  - id: para-we-upgraded
+    split: paraphrase
+    steps:
+      - ["Server Q uses Python 3.10.", wiki, 2025-01-15, ADD]
+      - ["We upgraded Server Q to Python 3.12 on June 1 2025.", log, 2025-06-01, SUPERSEDE]
+
+  - id: para-negation-coreference
+    split: paraphrase
+    steps:
+      - ["Server R uses Python 3.9.", wiki, 2025-01-15, ADD]
+      - ["Server R no longer uses Python 3.9; it now runs 3.11.", log, 2025-05-01, SUPERSEDE]
+
+  - id: para-inverted
+    split: paraphrase
+    steps:
+      - ["Python 3.11 is what Server S runs.", wiki, 2025-02-01, ADD]
+
+  - id: para-has-relocated
+    split: paraphrase
+    steps:
+      - ["Kim's office is in Berlin.", hr, 2025-01-01, ADD]
+      - ["Kim has relocated to our Munich office.", hr, 2025-05-01, SUPERSEDE]
+
+  - id: para-now-part-of-team
+    split: paraphrase
+    steps:
+      - ["Leo works in Engineering.", hr, 2025-01-01, ADD]
+      - ["Leo is now part of the Platform team within Engineering.", hr, 2025-03-01, REFINE]
+
+  - id: para-fluent-in
+    split: paraphrase
+    steps:
+      - ["Mia speaks English.", hr, 2025-01-01, ADD]
+      - ["Mia is fluent in Spanish.", directory, 2025-02-01, COEXIST]
+
+  - id: para-unaliased-name
+    split: paraphrase
+    steps:
+      - ["Ledger DB uses Postgres 15.", cmdb, 2025-01-01, ADD]
+      - ["The ledger database is running Postgres 16.", log, 2025-04-01, SUPERSEDE]
+
+  - id: para-rumour-has-it
+    split: paraphrase
+    steps:
+      - ["Server T uses Python 3.12.", log, 2025-01-10, ADD]
+      - ["Rumour has it Server T is on Python 2.7.", rumor1, 2025-01-20, REJECT]
+
+  - id: para-birthplace-attribute
+    split: paraphrase
+    steps:
+      - ["Nora was born in Lisbon.", hr, 2025-01-01, ADD]
+      - ["Nora's birthplace is Lisbon.", directory, 2025-02-01, CORROBORATE]
+
+  - id: para-colon
+    split: paraphrase
+    steps:
+      - ["Server U: Python 3.12.", cmdb, 2025-01-01, ADD]
+
+  - id: para-has-been-running
+    split: paraphrase
+    steps:
+      - ["Server V has been running Python 3.10 since March 2025.", log, 2025-04-01, ADD]
+
+  - id: para-switched-over
+    split: paraphrase
+    steps:
+      - ["Server W runs Node 18.", wiki, 2025-01-01, ADD]
+      - ["Server W switched over to Node 20 in May 2025.", log, 2025-05-01, SUPERSEDE]
+
+  - id: para-working-from
+    split: paraphrase
+    steps:
+      - ["Omar's office is in Madrid.", hr, 2025-01-01, ADD]
+      - ["Omar is working from the Seville office now.", hr, 2025-06-01, SUPERSEDE]
+
+  - id: para-staging-cluster
+    split: paraphrase
+    steps:
+      - ["Search DB uses Postgres 16 in staging.", wiki, 2025-03-01, ADD]
+      - ["The staging cluster of Search DB runs Postgres 16.", log, 2025-03-04, CORROBORATE]
