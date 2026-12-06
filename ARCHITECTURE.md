@@ -257,7 +257,8 @@ sources, open conflicts, rejected challengers and the stale flag with its reason
   by rule 8.
 - `Embedder`: `HashingEmbedder` (words and character trigrams hashed into 512 dimensions)
   is the default. It is used to map unseen predicate names onto registered ones (threshold
-  0.72) and for the search fallback. It is lexical, not semantic.
+  0.72, plus a distinctive-word guard, Decision 36) and for the search fallback. It is
+  lexical, not semantic.
 
 ## 9. Decisions
 
@@ -324,3 +325,14 @@ behaviour correct.
 33. **`/demo/run` always uses the rule-based extractor** and fixes the API clock at the
     scenario's date, so the result is reproducible and matches the report.
 34. **Python 3.12+ and SQLAlchemy 2.0 or 2.1.** Developed on Python 3.14 with SQLAlchemy 2.1.
+35. **Entity name keys keep letters of every script.** `name_key` applies NFKC, casefolds,
+    drops a leading "the" and keeps only letters and digits, so "server a", "Server-A" and
+    "the Server A" are one entity and "東京" gets a usable key. Accents are not folded:
+    "Zürich" and "Zurich" stay separate unless declared as aliases, because a false merge
+    is worse than a missed one.
+36. **Predicate-name matching needs shared distinctive words.** An unseen predicate name is
+    mapped onto a registered name or alias only if every non-generic word of that option
+    (not "uses", "runs", "has", "version", ...) appears in the new name, and the embedding
+    score is at least 0.72. Measured on the hashing embedder, "uses_go_version" scores 0.766
+    against `uses_node_version`, higher than the weakest true variant (0.741), so the score
+    alone cannot separate them. `tests/test_predicate_matching.py` pins these numbers.

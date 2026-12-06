@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from datetime import datetime
 
 from sqlalchemy import select
@@ -13,9 +14,13 @@ from memorymesh.core.timeutil import Clock, to_naive_utc
 
 
 def name_key(name: str) -> str:
-    """Normalised lookup key: case, spacing and punctuation are ignored."""
-    lowered = re.sub(r"^the\s+", "", name.strip().lower())
-    return re.sub(r"[^a-z0-9]+", "", lowered)
+    """Normalised lookup key: case, spacing, punctuation and a leading "the" are ignored.
+
+    Letters and digits of any script are kept ("München", "東京"); accents are
+    not folded, so "Zürich" and "Zurich" stay distinct unless declared as aliases.
+    """
+    lowered = re.sub(r"^the\s+", "", unicodedata.normalize("NFKC", name).strip().casefold())
+    return "".join(ch for ch in lowered if ch.isalnum())
 
 
 class EntityResolver:

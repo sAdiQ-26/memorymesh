@@ -142,6 +142,36 @@ def test_resolver_reuses_entities_across_surface_forms(session):
     assert first.canonical_name == "Server A" and first.type == "system"
 
 
+@pytest.mark.parametrize("variant", [
+    "server a", "Server-A", "the Server A", "The server_a", "SERVER  A", "Server A.", " Server A ",
+])
+def test_resolver_merges_obvious_variants(session, variant):
+    resolver = EntityResolver(session)
+    first = resolver.resolve("Server A", "system")
+    assert resolver.resolve(variant).id == first.id
+    # And the other direction: the variant first, then the canonical spelling.
+    resolver_b = EntityResolver(session)
+    other = resolver_b.resolve(f"{variant} prime")
+    assert resolver_b.resolve("Server A prime").id == other.id
+
+
+@pytest.mark.parametrize("a,b", [
+    ("Server A", "Server B"), ("Server A", "Server AA"), ("Server A", "Server A2"),
+    ("München", "Mnchen"), ("東京", "北京"), ("Zürich", "Zurich"), ("Server A", "A Server"),
+])
+def test_resolver_does_not_merge_different_names(session, a, b):
+    resolver = EntityResolver(session)
+    assert resolver.resolve(a).id != resolver.resolve(b).id
+
+
+def test_non_ascii_names_are_reused_not_duplicated(session):
+    resolver = EntityResolver(session)
+    tokyo = resolver.resolve("東京")
+    assert name_key("東京") == "東京"
+    assert resolver.resolve("東京").id == tokyo.id
+    assert resolver.resolve("MÜNCHEN").id == resolver.resolve("München").id
+
+
 def test_resolver_matches_declared_aliases(session):
     resolver = EntityResolver(session)
     entity = resolver.upsert("Orders DB", type="system", aliases=["orders database", "orders-pg"],

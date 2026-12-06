@@ -48,7 +48,7 @@ class ParsedQuery:
 
 def _words(text: str) -> str:
     """Lower-case words separated by single spaces, padded for whole-word matching."""
-    return " " + " ".join(re.findall(r"[a-z0-9]+", text.lower())) + " "
+    return " " + " ".join(re.findall(r"[^\W_]+", text.casefold())) + " "
 
 
 def find_subject(question: str, entity_names: dict[str, list[str]]) -> str | None:

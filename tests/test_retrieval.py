@@ -244,6 +244,12 @@ def test_find_subject_prefers_longest_match_and_aliases():
     assert find_subject("Tell me about the weather", NAMES) is None
 
 
+def test_find_subject_handles_non_ascii_names():
+    names = {"東京オフィス": [], "Jürgen": [], "Jurgen Smith": []}
+    assert find_subject("Which Python version does 東京オフィス use?", names) == "東京オフィス"
+    assert find_subject("Where is Jürgen's office?", names) == "Jürgen"
+
+
 @pytest.mark.parametrize("question, predicate", [
     ("What Python version does Server A use?", "uses_python_version"),
     ("Which Postgres version does Orders DB run?", "uses_postgres_version"),

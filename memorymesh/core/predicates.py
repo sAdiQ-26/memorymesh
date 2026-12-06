@@ -102,6 +102,35 @@ DEFAULT_SPECS: tuple[PredicateSpec, ...] = (
 )
 
 
+# Words that say nothing about which attribute a predicate name means.
+GENERIC_PREDICATE_WORDS = frozenset({
+    "use", "uses", "used", "run", "runs", "has", "have", "is", "the", "of", "in", "on", "at",
+    "with", "version", "versions",
+})
+
+
+def _word_stem(word: str) -> str:
+    return word[:-1] if len(word) > 3 and word.endswith("s") else word
+
+
+def _same_word(a: str, b: str) -> bool:
+    """Equal after dropping a plural "s", or sharing a 5-letter prefix (supports/supported)."""
+    a, b = _word_stem(a), _word_stem(b)
+    return a == b or (len(a) >= 5 and len(b) >= 5 and a[:5] == b[:5])
+
+
+def shares_distinctive_words(name: str, option: str) -> bool:
+    """True if every distinctive word of `option` appears in `name`.
+
+    "uses_python_versions" may match uses_python_version ("python" appears);
+    "uses_ruby_version" may not match uses_node_version ("node" does not).
+    """
+    words = [w for w in re.split(r"[_\W]+", name.lower()) if w]
+    needed = [w for w in re.split(r"[_\W]+", option.lower())
+              if w and w not in GENERIC_PREDICATE_WORDS]
+    return all(any(_same_word(n, w) for w in words) for n in needed)
+
+
 class PredicateRegistry:
     def __init__(self, specs: tuple[PredicateSpec, ...] = DEFAULT_SPECS):
         self._specs: dict[str, PredicateSpec] = {}
@@ -126,10 +155,12 @@ class PredicateRegistry:
         Exact name, then alias, then (if an embedder is given) the most similar
         registered name or alias above `threshold`. Otherwise the name is kept.
 
-        The default threshold is tuned for HashingEmbedder: near-variants such
-        as "use_python_versions" score about 0.74-0.83, while the closest wrong
-        match (python vs postgres version) scores about 0.65. A different
-        embedder needs its own threshold.
+        Only options whose distinctive words all appear in the name are
+        considered (see `shares_distinctive_words`). Without that guard the
+        lexical HashingEmbedder maps "uses_ruby_version" or "uses_go_version"
+        onto uses_node_version (0.72-0.77). The threshold is tuned for
+        HashingEmbedder; tests/test_predicate_matching.py pins the measured
+        scores. A different embedder needs its own threshold.
         """
         key = slugify(name)
         if key in self._specs:
@@ -137,7 +168,8 @@ class PredicateRegistry:
         if key in self._aliases:
             return self._aliases[key]
         if embedder is not None:
-            options = list(self._specs) + list(self._aliases)
+            options = [o for o in list(self._specs) + list(self._aliases)
+                       if shares_distinctive_words(key, o)]
             best, score = embedder.most_similar(key.replace("_", " "),
                                                 [o.replace("_", " ") for o in options])
             if best is not None and score >= threshold:
