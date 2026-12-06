@@ -23,7 +23,9 @@ TOOL_SPECS = [
     {
         "name": "remember",
         "description": "Store a statement in long-term memory. The memory decides whether it "
-                       "adds, corroborates, supersedes, contradicts or is rejected, and says why.",
+                       "adds, corroborates, supersedes, contradicts or is rejected, and says why. "
+                       "Sentences it could not understand are listed in 'not_understood' "
+                       "(nothing was stored for them).",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -75,11 +77,15 @@ class MemoryTools:
                                        event_time=when, recorded_at=when)
         decisions = [{
             "action": r.decision.action, "rule": r.decision.rule, "reason": r.decision.reason,
-            "claim_id": r.claim.id if r.claim else None,
+            "outcome": r.outcome, "segment": r.segment.text if r.segment else None,
+            "decision_id": r.decision.id, "claim_id": r.claim.id if r.claim else None,
             "follow_ups": [f"{f.action}: {f.reason}" for f in r.follow_ups],
         } for r in results]
+        not_understood = [d["segment"] for d in decisions if d["claim_id"] is None]
         summary = "; ".join(f"{d['action']} ({d['reason']})" for d in decisions)
-        return {"decisions": decisions, "summary": summary}
+        return {"decisions": decisions, "summary": summary,
+                "not_understood": not_understood,
+                "partial": bool(not_understood) and len(not_understood) < len(decisions)}
 
     def recall(self, question: str) -> dict:
         """Answer a natural-language question from memory."""

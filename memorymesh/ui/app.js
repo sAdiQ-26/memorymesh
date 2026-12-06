@@ -374,7 +374,9 @@ async function loadDecisions() {
       <span class="meta">· ${when(log.recorded_at)}
         ${log.new_claim_id ? ` · new claim ${claimLink(log.new_claim_id)}` : ""}</span>
       ${log.input_text ? `<div class="meta">“${esc(log.input_text)}”</div>` : ""}
-      <div>${esc(log.reason)}</div></div>`).join("") : '<p class="hint">No decisions yet.</p>';
+      <div>${esc(log.reason)}</div>
+      ${log.action === "UNPARSED" ? `<button type="button" data-retry="${log.id}">Retry</button>`
+        : ""}</div>`).join("") : '<p class="hint">No decisions yet.</p>';
 }
 
 // ---- demo ----------------------------------------------------------------------
@@ -417,6 +419,8 @@ async function busy(button, work) {
 document.addEventListener("click", (event) => {
   const claim = event.target.closest("[data-claim]");
   if (claim) { event.preventDefault(); showClaim(Number(claim.dataset.claim)); return; }
+  const retry = event.target.closest("[data-retry]");
+  if (retry) { busy(retry, () => retrySegment(retry)); return; }
   const resolve = event.target.closest("[data-resolve]");
   if (resolve) {
     busy(resolve, async () => {
@@ -482,18 +486,49 @@ $("add-form").addEventListener("submit", async (event) => {
   const out = $("add-result");
   try {
     const response = await api("/ingest", { method: "POST", body: JSON.stringify(body) });
-    out.innerHTML = response.results.map((r) => `<div class="card">
-      <span class="pill action">${esc(r.decision.action)}</span>
-      <code>${esc(r.decision.rule)}</code>
-      ${r.claim_id ? ` · claim ${claimLink(r.claim_id)}` : ""}
-      <div>${esc(r.decision.reason)}</div>
-      ${r.follow_ups.map((f) => `<div class="note warn"><b>${esc(f.action)}:</b>
-        ${esc(f.reason)}</div>`).join("")}</div>`).join("");
+    out.innerHTML = renderIngest(response);
     await refresh();
   } catch (error) {
     out.innerHTML = `<p class="error">${esc(error.message)}</p>`;
   }
 });
+
+// One card per claim or segment. Segments that were not understood keep their text in
+// the audit log and can be retried here, as they were or edited.
+function renderIngest(response) {
+  const s = response.summary;
+  const banner = !s.not_understood ? "" : `<div class="note warn">
+    <b>${s.partial ? "Partially stored" : "Nothing stored"}:</b> ${s.not_understood} of
+    ${s.segments} segment${s.segments === 1 ? "" : "s"} not understood. Edit and retry below;
+    the original text stays in the Decisions log.</div>`;
+  return banner + response.results.map((r) => {
+    const failed = r.outcome === "unparsed" || r.outcome === "ambiguous";
+    const seg = r.segment && r.segment.of > 1
+      ? `segment ${r.segment.index} of ${r.segment.of}: ` : "";
+    return `<div class="card">
+      <span class="pill outcome ${esc(r.outcome)}">${esc(r.outcome)}</span>
+      <span class="pill action">${esc(r.decision.action)}</span>
+      <code>${esc(r.decision.rule)}</code>
+      ${r.claim_id ? ` · claim ${claimLink(r.claim_id)}` : ""}
+      ${r.segment ? `<div class="meta">${seg}“${esc(r.segment.text)}”</div>` : ""}
+      <div>${esc(r.decision.reason)}</div>
+      ${failed ? `<div class="retry"><input data-retry-text="${r.decision.id}"
+        value="${esc(r.segment ? r.segment.text : "")}">
+        <button type="button" data-retry="${r.decision.id}">Retry</button></div>` : ""}
+      ${r.follow_ups.map((f) => `<div class="note warn"><b>${esc(f.action)}:</b>
+        ${esc(f.reason)}</div>`).join("")}</div>`;
+  }).join("");
+}
+
+async function retrySegment(button) {
+  const id = button.dataset.retry;
+  const input = document.querySelector(`[data-retry-text="${id}"]`);
+  const body = input ? { text: input.value } : {};
+  const response = await api(`/ingest/retry/${id}`, { method: "POST", body: JSON.stringify(body) });
+  $("add-result").innerHTML = renderIngest(response);
+  showTab("add");
+  await refresh();
+}
 
 $("tt-range").addEventListener("input", scheduleTimeTravel);
 $("tt-record").addEventListener("change", timeTravel);

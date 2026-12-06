@@ -13,7 +13,7 @@ from memorymesh.api.deps import (
 from memorymesh.core.models import Claim, Entity
 from memorymesh.core.schemas import (
     BatchIngestRequest, ClaimDetail, DecisionOut, EntityIn, EntityOut, IngestRequest,
-    IngestResponse, QueryResponse, TimelineResponse,
+    IngestResponse, QueryResponse, RetryRequest, TimelineResponse,
 )
 from memorymesh.engine.pipeline import IngestionPipeline, SourceInput
 from memorymesh.extraction.base import DependencyCondition
@@ -49,7 +49,7 @@ def _ingest_all(pipeline: IngestionPipeline, items: list[IngestRequest],
         except Exception:
             pipeline.session.rollback()
             raise
-    return IngestResponse(results=[serializers.ingest_result_out(r) for r in results])
+    return serializers.ingest_response(results)
 
 
 @router.post("/ingest", response_model=IngestResponse)
@@ -64,6 +64,32 @@ def ingest_batch(body: BatchIngestRequest, pipeline: IngestionPipeline = Depends
                  lock=Depends(get_write_lock)):
     """Ingest several statements in the order given, as one transaction."""
     return _ingest_all(pipeline, body.items, lock)
+
+
+@router.post("/ingest/retry/{decision_id}", response_model=IngestResponse)
+def retry_unparsed(decision_id: int, body: RetryRequest | None = None,
+                   pipeline: IngestionPipeline = Depends(get_pipeline),
+                   lock=Depends(get_write_lock)):
+    """Ingest an UNPARSED segment again, as it was or with edited `text`.
+
+    The original decision row is kept; the new rows say which row they retry.
+    """
+    body = body or RetryRequest()
+    with lock:
+        try:
+            results = pipeline.retry_unparsed(decision_id, body.text, body.event_time,
+                                              commit=False)
+            pipeline.session.commit()
+        except LookupError as error:
+            pipeline.session.rollback()
+            raise HTTPException(404, str(error))
+        except ValueError as error:
+            pipeline.session.rollback()
+            raise HTTPException(409, str(error))
+        except Exception:
+            pipeline.session.rollback()
+            raise
+    return serializers.ingest_response(results)
 
 
 @router.post("/dependencies/recheck", response_model=list[DecisionOut])

@@ -71,6 +71,13 @@ h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: v
 .pill.rejected { background: var(--rejected); } .pill.retracted { background: #8a929c; }
 .pill.stale { background: var(--stale); color: #3a2c00; }
 .pill.action { background: #4b5563; }
+.pill.outcome.accepted, .pill.outcome.corroborated { background: var(--active); }
+.pill.outcome.superseded { background: var(--refined); }
+.pill.outcome.rejected { background: var(--rejected); }
+.pill.outcome.disputed { background: var(--contested); }
+.pill.outcome.unparsed, .pill.outcome.ambiguous { background: #8a929c; }
+.retry { display: flex; gap: 6px; margin-top: 6px; }
+.retry input { flex: 1; font: inherit; padding: 4px 6px; }
 .note { border-left: 3px solid var(--line); padding: 4px 10px; margin: 6px 0; font-size: 13px; }
 .note.warn { border-color: var(--stale); background: #fff9e6; }
 .note.conflict { border-color: var(--contested); background: #fdf0ec; }

@@ -12,7 +12,9 @@ Steps for each statement:
 Invariants kept here:
 - claims are never deleted;
 - every change to a claim writes a decision_log row and a claim_revisions row;
-- a statement is never silently dropped (rejected and unparsed input is logged).
+- no part of a statement is silently dropped: rejected claims are stored, and each
+  sentence that yields no claim is logged as UNPARSED with its text, so it can be
+  audited and retried.
 """
 
 from __future__ import annotations
@@ -38,7 +40,10 @@ from memorymesh.engine.rules import resolve_dominant_evidence
 from memorymesh.engine.store import add_edge, believed_claims, snapshot
 from memorymesh.engine.temporal import InsertionPlan
 from memorymesh.engine.types import Candidate, Decision, RuleContext
-from memorymesh.extraction.base import ConflictJudge, DependencyCondition, ExtractedClaim, Extractor
+from memorymesh.extraction.base import (
+    AMBIGUOUS, ConflictJudge, DependencyCondition, ExtractedClaim, Extractor, Segment,
+    extract_segments,
+)
 from memorymesh.extraction.entities import EntityResolver
 from memorymesh.extraction.rule_based import RuleBasedExtractor
 
@@ -55,11 +60,47 @@ class SourceInput:
     timestamp: datetime | date | str | None = None
 
 
+UNPARSED_RULE = "no_claim_extracted"
+AMBIGUOUS_RULE = "ambiguous_subject"
+
+# What happened to one claim or segment, in the words the API and the UI use.
+# "superseded" means: accepted, and it replaced an older value.
+OUTCOMES = {
+    Action.ADD.value: "accepted", Action.REFINE.value: "accepted",
+    Action.COEXIST.value: "accepted", Action.CORROBORATE.value: "corroborated",
+    Action.SUPERSEDE.value: "superseded", Action.RETROACTIVE_INSERT.value: "superseded",
+    Action.REJECT.value: "rejected", Action.CONTRADICT.value: "disputed",
+}
+
+
+def outcome_of(decision: DecisionLog) -> str:
+    """accepted, corroborated, superseded, rejected, disputed, ambiguous or unparsed."""
+    if decision.action == Action.UNPARSED.value:
+        return "ambiguous" if decision.rule == AMBIGUOUS_RULE else "unparsed"
+    return OUTCOMES.get(decision.action, decision.action.lower())
+
+
+@dataclass
+class SegmentRef:
+    """Where a result came from: segment `index` (1-based) of `of`, characters [start, end)."""
+
+    index: int
+    of: int
+    start: int
+    end: int
+    text: str
+
+
 @dataclass
 class IngestResult:
     decision: DecisionLog
     claim: Claim | None                 # the claim created or corroborated, if any
     follow_ups: list[DecisionLog] = field(default_factory=list)  # staleness changes it caused
+    segment: SegmentRef | None = None   # the part of the input it came from
+
+    @property
+    def outcome(self) -> str:
+        return outcome_of(self.decision)
 
 
 class IngestionPipeline:
@@ -117,7 +158,8 @@ class IngestionPipeline:
         depends_on: list[DependencyCondition] | None = None,
         commit: bool = True,
     ) -> list[IngestResult]:
-        """Ingest one statement. Returns one result per extracted claim.
+        """Ingest one statement. Returns one result per extracted claim, and one per
+        segment (sentence) that yielded no claim, in the order they appear.
 
         event_time: when the fact started to hold (valid time). Defaults to the
             source timestamp, then to the record time.
@@ -129,25 +171,66 @@ class IngestionPipeline:
         due = self.dependencies.recheck_all(recorded, recorded)
         src = self.get_or_create_source(source)
         event = to_naive_utc(event_time)
-        extracted = self.extractor.extract(text, event or src.timestamp or recorded)
+        segments = extract_segments(self.extractor, text, event or src.timestamp or recorded)
 
         results: list[IngestResult] = []
-        if not extracted:
-            log = DecisionLog(
-                action=Action.UNPARSED.value, rule="no_claim_extracted",
-                reason="no claim could be extracted from this statement; nothing was stored",
-                input_text=text, source_id=src.id, affected_claim_ids=[],
-                confidence_before={}, confidence_after={}, recorded_at=recorded,
-            )
-            self.session.add(log)
-            self.session.flush()
-            results.append(IngestResult(log, None))
-        for item in extracted:
-            results.append(self._ingest_claim(
-                item, src, event, to_naive_utc(valid_to), recorded, context or {},
-                depends_on or [], text))
+        for index, segment in enumerate(segments, 1):
+            ref = SegmentRef(index, len(segments), segment.start, segment.end, segment.text)
+            if not segment.claims:
+                log = self._log_unparsed(segment, ref, src, recorded)
+                results.append(IngestResult(log, None, segment=ref))
+            for item in segment.claims:
+                result = self._ingest_claim(
+                    item, src, event, to_naive_utc(valid_to), recorded, context or {},
+                    depends_on or [], text)
+                result.segment = ref
+                results.append(result)
         if due and results:
             results[0].follow_ups[:0] = due
+        if commit:
+            self.session.commit()
+        return results
+
+    def _log_unparsed(self, segment: Segment, ref: SegmentRef, src: Source,
+                      recorded: datetime) -> DecisionLog:
+        """Log a segment that yielded no claim. Its text is kept so it can be retried."""
+        where = (f"segment {ref.index} of {ref.of} (characters {ref.start}-{ref.end})"
+                 if ref.of > 1 else "this statement")
+        log = DecisionLog(
+            action=Action.UNPARSED.value,
+            rule=AMBIGUOUS_RULE if segment.problem == AMBIGUOUS else UNPARSED_RULE,
+            reason=(f"no claim could be extracted from {where}: {segment.detail}; nothing "
+                    "was stored. The text is kept here and can be retried"),
+            input_text=segment.text, source_id=src.id, affected_claim_ids=[],
+            confidence_before={}, confidence_after={}, recorded_at=recorded,
+        )
+        self.session.add(log)
+        self.session.flush()
+        return log
+
+    def retry_unparsed(self, decision_id: int, text: str | None = None,
+                       event_time: datetime | date | str | None = None,
+                       commit: bool = True) -> list[IngestResult]:
+        """Ingest the text of an UNPARSED segment again, as it was or edited.
+
+        The original row is left as it was (the log is append-only); each new row says
+        which row it retries. The source is the original one. The event time defaults to
+        when the original statement was recorded; the record time is now, because that is
+        when the system actually learns the claim.
+        """
+        original = self.session.get(DecisionLog, decision_id)
+        if original is None:
+            raise LookupError(f"decision {decision_id} not found")
+        if original.action != Action.UNPARSED.value:
+            raise ValueError(f"decision {decision_id} is {original.action}, "
+                             "not an unparsed segment")
+        source = self.session.get(Source, original.source_id)
+        results = self.ingest(
+            text if text is not None else (original.input_text or ""),
+            SourceInput(name=source.name, kind=source.kind),
+            event_time=event_time or original.recorded_at, commit=False)
+        for result in results:
+            result.decision.reason += f"; this is a retry of unparsed decision #{original.id}"
         if commit:
             self.session.commit()
         return results

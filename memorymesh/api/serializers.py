@@ -10,7 +10,7 @@ from memorymesh.core.models import (
 )
 from memorymesh.core.schemas import (
     ClaimDetail, ClaimOut, ConflictOut, DecisionOut, DependencyOut, EdgeOut, EvidenceOut,
-    IngestResultOut, RevisionOut, SourceOut,
+    IngestResponse, IngestResultOut, IngestSummary, RevisionOut, SegmentOut, SourceOut,
 )
 from memorymesh.engine.pipeline import IngestResult
 from memorymesh.graph import graph_store
@@ -35,10 +35,32 @@ def decision_out(log: DecisionLog) -> DecisionOut:
 
 
 def ingest_result_out(result: IngestResult) -> IngestResultOut:
+    segment = result.segment
     return IngestResultOut(
         decision=decision_out(result.decision),
         claim_id=result.claim.id if result.claim else None,
         follow_ups=[decision_out(f) for f in result.follow_ups],
+        outcome=result.outcome,
+        segment=SegmentOut(index=segment.index, of=segment.of, start=segment.start,
+                           end=segment.end, text=segment.text) if segment else None,
+    )
+
+
+def ingest_response(results: list[IngestResult]) -> IngestResponse:
+    """Results plus a summary of how much of the input was understood."""
+    outcomes: dict[str, int] = {}
+    for result in results:
+        outcomes[result.outcome] = outcomes.get(result.outcome, 0) + 1
+    # Results from one segment share one SegmentRef; a batch has one set per statement.
+    segments = {id(r.segment): r for r in results if r.segment is not None}
+    failed = [r for r in segments.values() if r.claim is None]
+    understood = len(segments) - len(failed)
+    return IngestResponse(
+        results=[ingest_result_out(r) for r in results],
+        summary=IngestSummary(
+            segments=len(segments), understood=understood, not_understood=len(failed),
+            partial=bool(failed) and understood > 0, outcomes=outcomes,
+            retry_decision_ids=[r.decision.id for r in failed]),
     )
 
 

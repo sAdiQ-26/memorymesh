@@ -49,6 +49,51 @@ class Extractor(Protocol):
         ...
 
 
+# Why a segment produced no claim. The pipeline logs each such segment as UNPARSED.
+UNPARSED = "unparsed"    # no pattern matched
+AMBIGUOUS = "ambiguous"  # a pattern matched, but it is unclear who or what it is about
+
+
+@dataclass
+class Segment:
+    """One piece of an input text and what was understood in it.
+
+    `start` and `end` are character offsets into the original text, so
+    text[start:end] == segment.text. When `claims` is empty, `problem` is UNPARSED or
+    AMBIGUOUS and `detail` explains it in words.
+    """
+
+    text: str
+    start: int
+    end: int
+    claims: list[ExtractedClaim] = field(default_factory=list)
+    problem: str | None = None
+    detail: str = ""
+
+
+def whole_text_segment(text: str, claims: list[ExtractedClaim]) -> Segment:
+    """The whole text as one segment, for extractors that do not split text."""
+    start = len(text) - len(text.lstrip())
+    end = len(text.rstrip())
+    if claims:
+        return Segment(text[start:end], start, max(start, end), claims)
+    return Segment(text[start:end], start, max(start, end), [], UNPARSED,
+                   "no claim could be extracted from this text")
+
+
+def extract_segments(extractor: Extractor, text: str,
+                     reference_time: datetime | None = None) -> list[Segment]:
+    """Split `text` into segments with any extractor; always at least one segment.
+
+    Extractors with their own `extract_segments` (the rule-based one) split text
+    into sentences. Others are treated as reading the whole text as one segment.
+    """
+    own = getattr(extractor, "extract_segments", None)
+    segments = own(text, reference_time) if own else [
+        whole_text_segment(text, extractor.extract(text, reference_time))]
+    return segments or [whole_text_segment(text, [])]
+
+
 class Verdict(str, Enum):
     CONTRADICTORY = "contradictory"
     COMPATIBLE = "compatible"

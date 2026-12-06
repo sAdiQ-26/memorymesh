@@ -6,8 +6,10 @@ Pipeline for each sentence:
    time phrases ("in April 2025"), and context scopes ("in staging").
 3. Match the remaining core sentence against an ordered list of patterns.
 
-It only understands the sentence shapes listed in PATTERNS. Anything else
-yields no claims, which the pipeline records as UNPARSED.
+It only understands the sentence shapes listed in PATTERNS. A sentence that
+matches none of them, or whose subject is a pronoun ("She moved to Pune": who?),
+yields no claims; `extract_segments` says which and why, and the pipeline records
+each such sentence as UNPARSED.
 """
 
 from __future__ import annotations
@@ -17,7 +19,9 @@ from datetime import datetime
 
 from memorymesh.core.predicates import normalize_operator, slugify
 from memorymesh.core.timeutil import DATE_EXPR_RE, parse_date_expr
-from memorymesh.extraction.base import DependencyCondition, ExtractedClaim
+from memorymesh.extraction.base import (
+    AMBIGUOUS, UNPARSED, DependencyCondition, ExtractedClaim, Segment,
+)
 
 BASE_CONFIDENCE = 0.95
 GENERIC_CONFIDENCE = 0.8
@@ -98,6 +102,12 @@ GENERIC_RE = re.compile(
 )
 
 
+SENTENCE_BREAK_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z\"'])")
+# Subjects that do not say who or what the sentence is about.
+PRONOUN_RE = re.compile(
+    r"(?:he|she|they|it|him|her|them|this|that|these|those|we|i|you|someone|somebody)", re.I)
+
+
 def _clean_subject(subject: str) -> str:
     subject = re.sub(r"\s+", " ", subject).strip(" ,")
     return re.sub(r"^the\s+", "", subject, flags=re.I)
@@ -107,15 +117,43 @@ class RuleBasedExtractor:
     name = "rule_based"
 
     def extract(self, text: str, reference_time: datetime | None = None) -> list[ExtractedClaim]:
-        claims: list[ExtractedClaim] = []
-        for sentence in self._sentences(text):
-            claims.extend(self._extract_sentence(sentence, reference_time))
-        return claims
+        return [claim for segment in self.extract_segments(text, reference_time)
+                for claim in segment.claims]
+
+    def extract_segments(self, text: str,
+                         reference_time: datetime | None = None) -> list[Segment]:
+        """One segment per sentence, with its character offsets in `text`."""
+        segments = []
+        for start, end in self._sentence_spans(text):
+            sentence = text[start:end]
+            claims = self._extract_sentence(sentence, reference_time)
+            vague = sorted({c.subject for c in claims if PRONOUN_RE.fullmatch(c.subject)})
+            if vague:
+                segments.append(Segment(
+                    sentence, start, end, [], AMBIGUOUS,
+                    f"the subject '{vague[0]}' does not say who or what this is about"))
+            elif claims:
+                segments.append(Segment(sentence, start, end, claims))
+            else:
+                segments.append(Segment(sentence, start, end, [], UNPARSED,
+                                        "no known sentence pattern matched"))
+        return segments
 
     @staticmethod
-    def _sentences(text: str) -> list[str]:
-        parts = re.split(r"(?<=[.!?])\s+(?=[A-Z\"'])", text.strip())
-        return [p.strip() for p in parts if p.strip()]
+    def _sentence_spans(text: str) -> list[tuple[int, int]]:
+        """(start, end) of each non-empty sentence, without surrounding whitespace."""
+        bounds, start = [], 0
+        for match in SENTENCE_BREAK_RE.finditer(text):
+            bounds.append((start, match.start()))
+            start = match.end()
+        bounds.append((start, len(text)))
+        spans = []
+        for begin, finish in bounds:
+            chunk = text[begin:finish]
+            if chunk.strip():
+                spans.append((begin + len(chunk) - len(chunk.lstrip()),
+                              begin + len(chunk.rstrip())))
+        return spans
 
     def _extract_sentence(self, sentence: str, reference_time: datetime | None):
         core = sentence.strip().rstrip(".!?").strip()

@@ -59,14 +59,51 @@ class DecisionOut(_Orm):
     recorded_at: datetime
 
 
+class SegmentOut(BaseModel):
+    """The part of the input a result came from: segment `index` of `of` (1-based),
+    characters [start, end) of the statement's text."""
+
+    index: int
+    of: int
+    start: int
+    end: int
+    text: str
+
+
+Outcome = Literal["accepted", "corroborated", "superseded", "rejected", "disputed",
+                  "ambiguous", "unparsed"]
+
+
 class IngestResultOut(BaseModel):
     decision: DecisionOut
     claim_id: int | None
     follow_ups: list[DecisionOut]
+    # accepted, corroborated, superseded (accepted, replacing an older value), rejected,
+    # disputed (contested), ambiguous or unparsed (nothing stored; retryable)
+    outcome: Outcome
+    segment: SegmentOut | None = None
+
+
+class IngestSummary(BaseModel):
+    """How much of the input was understood. `partial` is true when some segments
+    were stored and others were not understood."""
+
+    segments: int
+    understood: int
+    not_understood: int
+    partial: bool
+    outcomes: dict[str, int]
+    retry_decision_ids: list[int]   # UNPARSED rows: POST /ingest/retry/{id}
 
 
 class IngestResponse(BaseModel):
     results: list[IngestResultOut]
+    summary: IngestSummary
+
+
+class RetryRequest(BaseModel):
+    text: str | None = None              # edited text; default: the original segment
+    event_time: datetime | None = None   # default: when the original was recorded
 
 
 # --- entities, sources, claims ----------------------------------------------

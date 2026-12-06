@@ -22,7 +22,9 @@ from typing import Callable, Protocol
 
 from memorymesh.core.predicates import REGISTRY, PredicateRegistry
 from memorymesh.core.timeutil import to_naive_utc
-from memorymesh.extraction.base import DependencyCondition, ExtractedClaim, Extractor, Verdict
+from memorymesh.extraction.base import (
+    DependencyCondition, ExtractedClaim, Extractor, Verdict, extract_segments, whole_text_segment,
+)
 from memorymesh.extraction.rule_based import RuleBasedExtractor
 
 PostFn = Callable[[str, dict, dict], dict]  # (url, headers, json_body) -> parsed JSON
@@ -120,7 +122,18 @@ class LLMExtractor:
         self.registry = registry
         self.fallback = fallback or RuleBasedExtractor()
 
+    def extract_segments(self, text: str, reference_time: datetime | None = None):
+        """The LLM reads the whole text as one segment. If it finds nothing, the
+        fallback splits the text into sentences, so each failed one is still logged."""
+        claims = self._ask(text, reference_time)
+        if claims:
+            return [whole_text_segment(text, claims)]
+        return extract_segments(self.fallback, text, reference_time)
+
     def extract(self, text: str, reference_time: datetime | None = None) -> list[ExtractedClaim]:
+        return self._ask(text, reference_time) or self.fallback.extract(text, reference_time)
+
+    def _ask(self, text: str, reference_time: datetime | None) -> list[ExtractedClaim]:
         try:
             system = EXTRACTION_SYSTEM.format(predicates=", ".join(self.registry.names()))
             reference = f"Reference date: {reference_time.date()}\n" if reference_time else ""
@@ -129,7 +142,7 @@ class LLMExtractor:
             claims = [c for c in claims if c is not None]
         except Exception:
             claims = []
-        return claims or self.fallback.extract(text, reference_time)
+        return claims
 
     @staticmethod
     def _to_claim(item: dict, text: str) -> ExtractedClaim | None:
