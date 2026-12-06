@@ -1,0 +1,250 @@
+"""M2: rule-based extraction, entity resolution, embeddings, LLM output parsing."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+import pytest
+
+from memorymesh.core.predicates import REGISTRY
+from memorymesh.extraction import build_extractor, build_judge
+from memorymesh.extraction.base import Verdict
+from memorymesh.extraction.entities import EntityResolver, name_key
+from memorymesh.extraction.llm import (
+    AnthropicExtractor, LLMConflictJudge, OpenAIClient, OpenAIExtractor, parse_json_object,
+)
+from memorymesh.extraction.rule_based import RuleBasedExtractor
+from memorymesh.retrieval.embeddings import HashingEmbedder, build_embedder
+
+extractor = RuleBasedExtractor()
+
+
+def one(text, reference_time=None):
+    claims = extractor.extract(text, reference_time)
+    assert len(claims) == 1, claims
+    return claims[0]
+
+
+# --- rule-based extraction --------------------------------------------------
+
+@pytest.mark.parametrize("text, subject, value", [
+    ("Server A uses Python 3.10.", "Server A", "3.10"),
+    ("Server A migrated to Python 3.12.", "Server A", "3.12"),
+    ("server-a is running Py 3.12", "server-a", "3.12"),
+    ("server-b is on Py 3.11", "server-b", "3.11"),
+    ("The billing service was upgraded to Python 3.13.1", "billing service", "3.13.1"),
+])
+def test_python_version_phrasings(text, subject, value):
+    claim = one(text)
+    assert (claim.subject, claim.predicate, claim.object_value) == (
+        subject, "uses_python_version", value)
+    assert claim.subject_type == "system"
+    assert claim.extraction_confidence == 0.95
+    assert claim.valid_from is None and claim.valid_to is None
+
+
+def test_other_products_map_to_their_own_predicate():
+    assert one("Orders DB runs PostgreSQL 16").predicate == "uses_postgres_version"
+    assert one("The API gateway uses Node.js 22").predicate == "uses_node_version"
+
+
+def test_context_scope_is_extracted_and_removed_from_the_sentence():
+    claim = one("Orders DB runs Postgres 16 in staging.")
+    assert claim.subject == "Orders DB" and claim.object_value == "16"
+    assert claim.context == {"environment": "staging"}
+    assert one("Orders DB runs Postgres 14 in prod").context == {"environment": "production"}
+    assert one("Orders DB runs Postgres 15 in the EU region").context == {"region": "eu"}
+
+
+def test_bounded_past_episode_gets_a_closed_window():
+    claim = one("Server A briefly ran Python 3.11 in April 2025.")
+    assert claim.object_value == "3.11"
+    assert claim.valid_from == datetime(2025, 4, 1)
+    assert claim.valid_to == datetime(2025, 5, 1)
+
+
+def test_state_change_with_a_date_gets_an_open_window():
+    claim = one("Server A migrated to Python 3.12 on 2025-06-01.")
+    assert claim.valid_from == datetime(2025, 6, 1) and claim.valid_to is None
+    leading = one("Since June 2025, Server A uses Python 3.12.")
+    assert leading.valid_from == datetime(2025, 6, 1) and leading.valid_to is None
+
+
+def test_date_without_year_uses_the_reference_time():
+    claim = one("Server A briefly ran Python 3.11 in April", reference_time=datetime(2025, 7, 10))
+    assert claim.valid_from == datetime(2025, 4, 1)
+
+
+def test_hedged_statement_lowers_confidence():
+    claim = one("I heard Server A runs Python 2.7 now.")
+    assert (claim.subject, claim.object_value) == ("Server A", "2.7")
+    assert claim.extraction_confidence == 0.6
+
+
+def test_dependency_condition_is_extracted():
+    claim = one("Server A supports legacy-auth-lib (requires Python <= 3.11).")
+    assert (claim.predicate, claim.object_value) == ("supports_library", "legacy-auth-lib")
+    [dependency] = claim.dependencies
+    assert (dependency.predicate, dependency.operator, dependency.value) == (
+        "uses_python_version", "<=", "3.11")
+    assert dependency.entity is None  # same subject
+
+
+@pytest.mark.parametrize("text, place", [
+    ("Alice's office is in Berlin.", "Berlin"),
+    ("Alice is based in Munich.", "Munich"),
+    ("Alice works from the Munich office", "Munich"),
+    ("Alice relocated to the Paris office in June 2025", "Paris"),
+])
+def test_office_location_phrasings(text, place):
+    claim = one(text)
+    assert (claim.subject, claim.predicate, claim.object_value) == (
+        "Alice", "office_location", place)
+    assert claim.subject_type == "person"
+
+
+def test_department_and_team_build_an_org_path():
+    assert one("Bob works in Engineering.").object_value == "Engineering"
+    claim = one("Bob works on the Platform team in Engineering.")
+    assert (claim.predicate, claim.object_value) == ("works_in", "Engineering/Platform")
+
+
+def test_multi_valued_statement_yields_several_claims():
+    claims = extractor.extract("Carol speaks English, German and Hindi.")
+    assert [c.object_value for c in claims] == ["English", "German", "Hindi"]
+    assert {c.predicate for c in claims} == {"speaks_language"}
+
+
+def test_generic_attribute_pattern_and_unparsed_text():
+    claim = one("Alice's favourite colour is blue.")
+    assert (claim.predicate, claim.object_value) == ("favourite_colour", "blue")
+    assert claim.extraction_confidence == 0.8
+    assert extractor.extract("What a lovely day it is today!") == []
+
+
+def test_several_sentences_are_extracted_independently():
+    claims = extractor.extract("Server A uses Python 3.10. Server B uses Python 3.11.")
+    assert [(c.subject, c.object_value) for c in claims] == [
+        ("Server A", "3.10"), ("Server B", "3.11")]
+
+
+# --- entity resolution ------------------------------------------------------
+
+def test_name_key_ignores_case_spacing_and_punctuation():
+    assert name_key("Server A") == name_key("server-a") == name_key("The SERVER_A") == "servera"
+
+
+def test_resolver_reuses_entities_across_surface_forms(session):
+    resolver = EntityResolver(session)
+    first = resolver.resolve("Server A", "system")
+    assert resolver.resolve("server-a").id == first.id
+    assert resolver.resolve("Server B").id != first.id
+    assert first.canonical_name == "Server A" and first.type == "system"
+
+
+def test_resolver_matches_declared_aliases(session):
+    resolver = EntityResolver(session)
+    entity = resolver.upsert("Orders DB", type="system", aliases=["orders database", "orders-pg"],
+                             exists_from="2024-06-01")
+    assert resolver.find("Orders Database").id == entity.id
+    assert resolver.find("orders_pg").id == entity.id
+    assert resolver.find("Payments DB") is None
+    assert entity.exists_from == datetime(2024, 6, 1)
+    # Upserting again merges aliases without duplicates.
+    resolver.upsert("orders db", aliases=["orders-pg", "odb"])
+    assert entity.aliases == ["orders database", "orders-pg", "odb"]
+
+
+# --- embeddings -------------------------------------------------------------
+
+def test_hashing_embedder_is_deterministic_and_ranks_similar_text_higher():
+    embedder = HashingEmbedder()
+    assert embedder.embed(["python version"]) == embedder.embed(["python version"])
+    assert embedder.similarity("uses python version", "uses python version") == pytest.approx(1.0)
+    near = embedder.similarity("runs python version", "uses python version")
+    far = embedder.similarity("runs python version", "office location")
+    assert near > far
+    index, _ = embedder.most_similar("python versions", ["office location", "python version"])
+    assert index == 1
+
+
+def test_registry_can_map_unseen_predicate_names_with_an_embedder():
+    embedder = HashingEmbedder()
+    assert REGISTRY.canonical("use_python_versions", embedder) == "uses_python_version"
+    assert REGISTRY.canonical("favourite_colour", embedder) == "favourite_colour"
+
+
+# --- optional LLM layer (parsing only; no network) ---------------------------
+
+def test_factories_default_to_offline_components(monkeypatch):
+    for var in ("MEMORYMESH_EXTRACTOR", "MEMORYMESH_JUDGE", "MEMORYMESH_EMBEDDINGS",
+                "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "MEMORYMESH_LLM_MODEL"):
+        monkeypatch.delenv(var, raising=False)
+    assert isinstance(build_extractor(), RuleBasedExtractor)
+    assert build_judge() is None
+    assert isinstance(build_embedder(), HashingEmbedder)
+    # Asking for an LLM without a key or model still gives the offline extractor.
+    monkeypatch.setenv("MEMORYMESH_EXTRACTOR", "anthropic")
+    assert isinstance(build_extractor(), RuleBasedExtractor)
+
+
+def test_parse_json_object_tolerates_fences_and_prose():
+    assert parse_json_object('```json\n{"claims": []}\n```') == {"claims": []}
+    assert parse_json_object('Here you go: {"verdict": "compatible"} hope it helps') == {
+        "verdict": "compatible"}
+    with pytest.raises(ValueError):
+        parse_json_object("[1, 2]")
+
+
+def test_anthropic_extractor_parses_a_model_response():
+    calls = []
+
+    def fake_post(url, headers, body):
+        calls.append((url, headers, body))
+        return {"content": [{"type": "text", "text": """{"claims": [{
+            "subject": "Server A", "subject_type": "system",
+            "predicate": "uses_python_version", "object": "3.12",
+            "context": {"environment": "production"}, "valid_from": "2025-06-01",
+            "valid_to": null, "confidence": 0.9,
+            "dependencies": [{"predicate": "uses_python_version", "operator": "<=",
+                              "value": "3.12"}]}]}"""}]}
+
+    claims = AnthropicExtractor("key", "some-model", post=fake_post).extract(
+        "Server A was moved onto Python 3.12 in production on 1 June 2025.")
+    [claim] = claims
+    assert (claim.subject, claim.predicate, claim.object_value) == (
+        "Server A", "uses_python_version", "3.12")
+    assert claim.context == {"environment": "production"}
+    assert claim.valid_from == datetime(2025, 6, 1) and claim.extraction_confidence == 0.9
+    assert claim.dependencies[0].operator == "<="
+    url, headers, body = calls[0]
+    assert url.endswith("/v1/messages") and headers["x-api-key"] == "key"
+    assert body["model"] == "some-model"
+
+
+def test_llm_extractor_falls_back_to_rules_on_failure_or_garbage():
+    def broken_post(url, headers, body):
+        raise RuntimeError("network down")
+
+    claims = OpenAIExtractor("key", "some-model", post=broken_post).extract(
+        "Server A uses Python 3.10.")
+    assert [(c.subject, c.object_value) for c in claims] == [("Server A", "3.10")]
+
+    def garbage_post(url, headers, body):
+        return {"choices": [{"message": {"content": "not json at all"}}]}
+
+    claims = OpenAIExtractor("key", "some-model", post=garbage_post).extract(
+        "Server A uses Python 3.10.")
+    assert [(c.subject, c.object_value) for c in claims] == [("Server A", "3.10")]
+
+
+def test_llm_judge_returns_verdict_and_unsure_on_failure():
+    def compatible(url, headers, body):
+        return {"choices": [{"message": {"content": '{"verdict": "compatible"}'}}]}
+
+    def broken(url, headers, body):
+        raise RuntimeError("boom")
+
+    assert LLMConflictJudge(OpenAIClient("k", "m", post=compatible)).judge("a", "b") == (
+        Verdict.COMPATIBLE)
+    assert LLMConflictJudge(OpenAIClient("k", "m", post=broken)).judge("a", "b") == Verdict.UNSURE

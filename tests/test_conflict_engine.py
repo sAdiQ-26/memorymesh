@@ -1,0 +1,463 @@
+"""M3: every ConflictEngine rule, the decision log, and conflict resolution."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from itertools import permutations
+
+import pytest
+from sqlalchemy import select
+
+from memorymesh.core.models import (
+    Action, Claim, ClaimRevision, Conflict, DecisionLog, Edge, EdgeType,
+)
+from memorymesh.core.predicates import REGISTRY
+from memorymesh.engine.conflict import ConflictEngine
+from memorymesh.engine.pipeline import IngestionPipeline
+from memorymesh.engine.rules import RULES
+from memorymesh.engine.types import Candidate, RuleContext
+from memorymesh.extraction.base import Verdict
+from tests.conftest import SOURCES
+
+
+def edges(session, type_: EdgeType):
+    return {(e.src_kind, e.src_id, e.dst_kind, e.dst_id)
+            for e in session.scalars(select(Edge).where(Edge.type == type_.value))}
+
+
+# --- rule order and purity ----------------------------------------------------
+
+def test_rules_run_in_the_documented_order():
+    assert [r.name for r in RULES] == [
+        "reject_invalid_interval", "reject_predates_entity", "corroborate_same_value",
+        "corroborate_less_specific", "refine_more_specific", "coexist_multi_valued",
+        "reject_low_credibility", "contradict_same_period", "extend_same_value_backward",
+        "supersede_or_retroactive", "coexist_different_context", "add_new",
+    ]
+    assert [d["order"] for d in ConflictEngine().describe()] == list(range(1, 13))
+
+
+def test_rules_are_pure_and_work_without_a_database():
+    candidate = Candidate(
+        subject_id=1, subject_name="Server A", predicate="uses_python_version", value="3.12",
+        context={}, context_key="", valid_from=datetime(2025, 6, 1), valid_to=None,
+        strength=0.855, source_name="deploy log", raw_text="Server A migrated to Python 3.12.",
+    )
+    existing = Claim(
+        id=7, subject_entity_id=1, predicate="uses_python_version", object_value="3.10",
+        object_type="version", raw_text="Server A uses Python 3.10.", context={}, context_key="",
+        valid_from=datetime(2025, 1, 15), valid_to=None, recorded_at=datetime(2025, 1, 15),
+        status="active", confidence=0.76, source_id=1,
+    )
+    spec = REGISTRY.get("uses_python_version")
+    decision = ConflictEngine().decide(RuleContext(candidate, spec, slot=[existing]))
+    assert decision.action == Action.SUPERSEDE and decision.rule == "supersede_or_retroactive"
+    assert decision.plan.clip == [(7, datetime(2025, 6, 1))]
+    assert existing.valid_to is None  # the rule did not mutate anything
+
+    assert ConflictEngine().decide(RuleContext(candidate, spec, slot=[])).action == Action.ADD
+
+
+# --- ADD / UNPARSED -------------------------------------------------------------
+
+def test_add_new(ingest, session):
+    result = ingest("Server A uses Python 3.10.", "wiki", "2025-01-15")
+    assert result.decision.action == "ADD" and result.decision.rule == "add_new"
+    claim = result.claim
+    assert (claim.predicate, claim.object_value, claim.status) == (
+        "uses_python_version", "3.10", "active")
+    assert claim.valid_from == datetime(2025, 1, 15) and claim.valid_to is None
+    assert claim.confidence == pytest.approx(0.76)
+    assert ("claim", claim.id, "entity", claim.subject_entity_id) in edges(session, EdgeType.ABOUT)
+    assert ("source", claim.source_id, "claim", claim.id) in edges(session, EdgeType.SUPPORTS)
+
+
+def test_unparsed_statement_is_logged_not_dropped(ingest, session):
+    result = ingest("What a lovely day.", "wiki", "2025-01-15")
+    assert result.decision.action == "UNPARSED" and result.claim is None
+    assert session.scalars(select(Claim)).all() == []
+    assert session.scalars(select(DecisionLog)).one().input_text == "What a lovely day."
+
+
+# --- CORROBORATE ----------------------------------------------------------------
+
+def test_corroborate_same_value_adds_evidence_not_a_claim(ingest, session):
+    first = ingest("Server B uses Python 3.11.", "wiki", "2025-03-10")
+    second = ingest("server-b is on Py 3.11", "monitor", "2025-03-12")
+    assert second.decision.action == "CORROBORATE"
+    assert second.decision.rule == "corroborate_same_value"
+    assert second.claim.id == first.claim.id
+    assert len(session.scalars(select(Claim)).all()) == 1
+    assert [e.source.name for e in first.claim.evidence] == ["ops wiki", "monitoring agent"]
+    assert second.decision.new_claim_id is None
+    assert second.decision.affected_claim_ids == [first.claim.id]
+    assert first.claim.valid_from == datetime(2025, 3, 10)  # start is not moved later
+
+
+def test_less_specific_restatement_corroborates_the_specific_claim(ingest, session):
+    specific = ingest("Server A uses Python 3.12.4", "log", "2025-06-01")
+    vague = ingest("Server A uses Python 3", "wiki", "2025-06-10")
+    assert vague.decision.rule == "corroborate_less_specific"
+    assert vague.claim.id == specific.claim.id
+    assert len(session.scalars(select(Claim)).all()) == 1
+
+
+def test_same_value_observed_earlier_moves_the_start_back(ingest, timeline):
+    ingest("Server A uses Python 3.10.", "wiki", "2025-01-15")
+    later = ingest("Server A migrated to Python 3.12.", "log", "2025-06-01")
+    early = ingest("Server A is running Python 3.12", "monitor", "2025-05-01",
+                   recorded_at="2025-06-10")
+    assert early.decision.action == "CORROBORATE"
+    assert early.decision.rule == "extend_same_value_backward"
+    assert early.claim.id == later.claim.id
+    assert timeline() == [
+        ("3.10", "2025-01-15", "2025-05-01", "superseded"),
+        ("3.12", "2025-05-01", "now", "active"),
+    ]
+
+
+# --- SUPERSEDE / RETROACTIVE_INSERT -----------------------------------------------
+
+def test_supersede_canonical_example(ingest, session, timeline):
+    m1 = ingest("Server A uses Python 3.10.", "wiki", "2025-01-15").claim
+    result = ingest("Server A migrated to Python 3.12.", "log", "2025-06-01")
+    m2 = result.claim
+    assert result.decision.action == "SUPERSEDE"
+    assert timeline() == [
+        ("3.10", "2025-01-15", "2025-06-01", "superseded"),
+        ("3.12", "2025-06-01", "now", "active"),
+    ]
+    assert m1.superseded_by_id == m2.id and m2.supersedes_id == m1.id
+    assert ("claim", m2.id, "claim", m1.id) in edges(session, EdgeType.SUPERSEDES)
+    assert result.decision.affected_claim_ids == [m1.id]
+    assert len(session.scalars(select(Claim)).all()) == 2  # nothing deleted
+
+
+def test_retroactive_open_ended_insert_lands_between_neighbours(ingest, session, timeline):
+    m1 = ingest("Server A uses Python 3.10.", "wiki", "2025-01-15").claim
+    m3 = ingest("Server A migrated to Python 3.12.", "log", "2025-06-01").claim
+    result = ingest("Server A was upgraded to Python 3.11", "log", "2025-04-01",
+                    recorded_at="2025-07-10")
+    m2 = result.claim
+    assert result.decision.action == "RETROACTIVE_INSERT"
+    assert timeline() == [
+        ("3.10", "2025-01-15", "2025-04-01", "superseded"),
+        ("3.11", "2025-04-01", "2025-06-01", "superseded"),
+        ("3.12", "2025-06-01", "now", "active"),
+    ]
+    assert (m1.superseded_by_id, m2.supersedes_id, m2.superseded_by_id, m3.supersedes_id) == (
+        m2.id, m1.id, m3.id, m2.id)
+
+
+def test_retroactive_bounded_insert_splits_and_resumes(ingest, session, timeline):
+    m1 = ingest("Server A uses Python 3.10.", "wiki", "2025-01-15").claim
+    m3 = ingest("Server A migrated to Python 3.12.", "log", "2025-06-01").claim
+    result = ingest("Server A briefly ran Python 3.11 in April 2025.", "log",
+                    recorded_at="2025-07-10")
+    m2 = result.claim
+    assert result.decision.action == "RETROACTIVE_INSERT"
+    assert timeline() == [
+        ("3.10", "2025-01-15", "2025-04-01", "superseded"),
+        ("3.11", "2025-04-01", "2025-05-01", "superseded"),
+        ("3.10", "2025-05-01", "2025-06-01", "superseded"),
+        ("3.12", "2025-06-01", "now", "active"),
+    ]
+    resumed = session.scalars(select(Claim).where(
+        Claim.object_value == "3.10", Claim.id != m1.id)).one()
+    assert (m1.superseded_by_id, m2.superseded_by_id, resumed.supersedes_id) == (
+        m2.id, resumed.id, m2.id)
+    assert (resumed.superseded_by_id, m3.supersedes_id) == (m3.id, resumed.id)
+    assert ("claim", resumed.id, "claim", m1.id) in edges(session, EdgeType.DERIVED_FROM)
+    assert [e.source.name for e in resumed.evidence] == ["ops wiki"]
+    assert resumed.confidence == pytest.approx(m1.confidence)
+    assert resumed.id in result.decision.affected_claim_ids
+
+
+def test_bounded_insert_into_the_current_claim_resumes_it_as_current(ingest, timeline):
+    ingest("Server A uses Python 3.10.", "wiki", "2025-01-15")
+    ingest("Server A briefly ran Python 3.11 in April 2025.", "log", recorded_at="2025-07-10")
+    assert timeline() == [
+        ("3.10", "2025-01-15", "2025-04-01", "superseded"),
+        ("3.11", "2025-04-01", "2025-05-01", "superseded"),
+        ("3.10", "2025-05-01", "now", "active"),
+    ]
+
+
+def test_claim_older_than_everything_is_inserted_at_the_front(ingest, timeline):
+    ingest("Server A uses Python 3.10.", "wiki", "2025-01-15")
+    result = ingest("Server A uses Python 3.9", "log", "2024-06-01", recorded_at="2025-02-01")
+    assert result.decision.action == "RETROACTIVE_INSERT"
+    assert timeline() == [
+        ("3.9", "2024-06-01", "2025-01-15", "superseded"),
+        ("3.10", "2025-01-15", "now", "active"),
+    ]
+
+
+@pytest.mark.parametrize("order", list(permutations(range(3))))
+def test_final_timeline_does_not_depend_on_arrival_order(order, ingest, timeline):
+    statements = [
+        ("Server A uses Python 3.10.", "wiki", "2025-01-15"),
+        ("Server A was upgraded to Python 3.11", "log", "2025-04-01"),
+        ("Server A migrated to Python 3.12.", "log", "2025-06-01"),
+    ]
+    for step, index in enumerate(order):
+        text, source, when = statements[index]
+        ingest(text, source, when, recorded_at=f"2025-07-0{step + 1}")
+    assert timeline() == [
+        ("3.10", "2025-01-15", "2025-04-01", "superseded"),
+        ("3.11", "2025-04-01", "2025-06-01", "superseded"),
+        ("3.12", "2025-06-01", "now", "active"),
+    ]
+
+
+# --- REFINE -----------------------------------------------------------------------
+
+def test_refine_keeps_both_and_links_them(ingest, session):
+    broad = ingest("Bob works in Engineering.", "hr", "2025-03-15").claim
+    result = ingest("Bob works on the Platform team in Engineering.", "hr", "2025-05-20")
+    narrow = result.claim
+    assert result.decision.action == "REFINE"
+    assert (broad.status, narrow.status) == ("refined", "active")
+    assert narrow.object_value == "Engineering/Platform" and narrow.refines_id == broad.id
+    assert broad.valid_to is None  # still true, just less specific
+    assert ("claim", narrow.id, "claim", broad.id) in edges(session, EdgeType.REFINES)
+
+
+def test_refinement_then_real_change_supersedes_both(ingest, timeline):
+    ingest("Bob works in Engineering.", "hr", "2025-03-15")
+    ingest("Bob works on the Platform team in Engineering.", "hr", "2025-05-20")
+    result = ingest("Bob works in Sales", "hr", "2025-08-01")
+    assert result.decision.action == "SUPERSEDE"
+    assert timeline("Bob", "works_in") == [
+        ("Engineering", "2025-03-15", "2025-08-01", "refined"),
+        ("Engineering/Platform", "2025-05-20", "2025-08-01", "superseded"),
+        ("Sales", "2025-08-01", "now", "active"),
+    ]
+
+
+# --- COEXIST ------------------------------------------------------------------------
+
+def test_coexist_in_different_contexts(ingest, session):
+    staging = ingest("Orders DB runs Postgres 16 in staging.", "wiki", "2025-03-01")
+    production = ingest("Orders DB runs Postgres 14 in production.", "wiki", "2025-03-01")
+    assert staging.decision.action == "ADD"
+    assert production.decision.action == "COEXIST"
+    assert production.decision.rule == "coexist_different_context"
+    assert (staging.claim.status, production.claim.status) == ("active", "active")
+    assert staging.claim.valid_to is None and production.claim.valid_to is None
+    assert ("claim", production.claim.id, "claim", staging.claim.id) in edges(
+        session, EdgeType.COEXISTS_WITH)
+    assert session.scalars(select(Conflict)).all() == []
+
+
+def test_supersession_stays_inside_its_own_context(ingest, timeline):
+    ingest("Orders DB runs Postgres 16 in staging.", "wiki", "2025-03-01")
+    ingest("Orders DB runs Postgres 14 in production.", "wiki", "2025-03-01")
+    result = ingest("Orders DB was upgraded to Postgres 15 in production", "log", "2025-07-01")
+    assert result.decision.action == "SUPERSEDE"
+    assert [(v, s) for v, _, _, s in timeline("Orders DB", "uses_postgres_version")] == [
+        ("16", "active"), ("14", "superseded"), ("15", "active")]
+
+
+def test_coexist_for_multi_valued_predicate(ingest, session):
+    results = [ingest("Carol speaks English.", "hr", "2025-01-01"),
+               ingest("Carol speaks German.", "hr", "2025-02-01")]
+    assert [r.decision.action for r in results] == ["ADD", "COEXIST"]
+    assert results[1].decision.rule == "coexist_multi_valued"
+    assert {c.status for c in session.scalars(select(Claim))} == {"active"}
+
+
+def test_unknown_predicate_never_supersedes(ingest, session):
+    ingest("Alice's favourite colour is blue.", "hr", "2025-01-01")
+    result = ingest("Alice's favourite colour is green.", "hr", "2025-06-01")
+    assert result.decision.action == "COEXIST"
+    assert {c.status for c in session.scalars(select(Claim))} == {"active"}
+
+
+# --- CONTRADICT -----------------------------------------------------------------------
+
+def test_contradict_same_period_marks_both_contested(ingest, session):
+    berlin = ingest("Alice's office is in Berlin.", "hr", "2025-02-01").claim
+    result = ingest("Alice is based in Munich.", "directory", "2025-02-01")
+    munich = result.claim
+    assert result.decision.action == "CONTRADICT"
+    assert (berlin.status, munich.status) == ("contested", "contested")
+    conflict = session.scalars(select(Conflict)).one()
+    assert (conflict.claim_a_id, conflict.claim_b_id, conflict.status) == (
+        berlin.id, munich.id, "open")
+    assert conflict.prior_status_a == "active"
+    assert ("claim", munich.id, "claim", berlin.id) in edges(session, EdgeType.CONTRADICTS)
+    assert berlin.valid_to is None and munich.valid_to is None
+
+
+def test_timeless_predicate_conflicts_regardless_of_dates(ingest):
+    ingest("Dana was born in Lisbon.", "hr", "2025-01-01")
+    result = ingest("Dana was born in Porto.", "directory", "2025-06-01")
+    assert result.decision.action == "CONTRADICT"
+    assert result.claim.status == "contested"
+
+
+def test_later_change_closes_a_contested_pair_without_resolving_it(ingest, timeline, session):
+    ingest("Alice's office is in Berlin.", "hr", "2025-02-01")
+    ingest("Alice is based in Munich.", "directory", "2025-02-01")
+    result = ingest("Alice relocated to the Paris office", "hr", "2025-06-01")
+    assert result.decision.action == "SUPERSEDE"
+    assert timeline("Alice", "office_location") == [
+        ("Berlin", "2025-02-01", "2025-06-01", "contested"),
+        ("Munich", "2025-02-01", "2025-06-01", "contested"),
+        ("Paris", "2025-06-01", "now", "active"),
+    ]
+    assert session.scalars(select(Conflict)).one().status == "open"
+
+
+def test_judge_can_downgrade_a_contradiction_to_coexistence(session, clock):
+    class CompatibleJudge:
+        def judge(self, new_statement, existing_statement):
+            return Verdict.COMPATIBLE
+
+    pipeline = IngestionPipeline(session, judge=CompatibleJudge(), clock=clock)
+    pipeline.ingest("Alice's office is in Berlin.", SOURCES["hr"], event_time="2025-02-01")
+    [result] = pipeline.ingest("Alice is based in Munich.", SOURCES["directory"],
+                               event_time="2025-02-01")
+    assert result.decision.action == "COEXIST"
+    assert {c.status for c in session.scalars(select(Claim))} == {"active"}
+    assert session.scalars(select(Conflict)).all() == []
+
+
+def test_unsure_judge_leaves_the_contradiction_in_place(session, clock):
+    class UnsureJudge:
+        def judge(self, new_statement, existing_statement):
+            return Verdict.UNSURE
+
+    pipeline = IngestionPipeline(session, judge=UnsureJudge(), clock=clock)
+    pipeline.ingest("Alice's office is in Berlin.", SOURCES["hr"], event_time="2025-02-01")
+    [result] = pipeline.ingest("Alice is based in Munich.", SOURCES["directory"],
+                               event_time="2025-02-01")
+    assert result.decision.action == "CONTRADICT"
+
+
+# --- REJECT -----------------------------------------------------------------------------
+
+def test_reject_weak_source_against_established_claim(ingest, session, timeline):
+    ingest("Server A migrated to Python 3.12.", "log", "2025-06-01")
+    ingest("server-a is running Py 3.12", "monitor", "2025-06-05")
+    result = ingest("I heard Server A runs Python 2.7 now.", "rumor", "2025-08-01")
+    assert result.decision.action == "REJECT"
+    assert result.decision.rule == "reject_low_credibility"
+    rejected = result.claim
+    assert rejected.status == "rejected" and rejected.object_value == "2.7"
+    assert "slack rumor" in rejected.rejection_reason
+    assert rejected.confidence == pytest.approx(0.12)
+    assert timeline() == [("3.12", "2025-06-01", "now", "active")]  # untouched
+    # Stored, with a link to what it contradicted; never silently dropped.
+    assert len(session.scalars(select(Claim)).all()) == 2
+    assert ("claim", rejected.id, "claim", result.decision.affected_claim_ids[0]) in edges(
+        session, EdgeType.CONTRADICTS)
+
+
+def test_reject_source_below_minimum_credibility(ingest, timeline):
+    ingest("Server Z uses Python 3.9", "bot", "2025-01-01")  # 0.475: not "established"
+    result = ingest("Server Z runs Python 2.7", "rumor", "2025-03-01")  # 0.19
+    assert result.decision.action == "REJECT"
+    assert "minimum" in result.decision.reason
+    assert timeline("Server Z") == [("3.9", "2025-01-01", "now", "active")]
+
+
+def test_weak_source_can_still_add_an_uncontested_fact(ingest):
+    result = ingest("I heard Server Q runs Python 3.8", "rumor", "2025-03-01")
+    assert result.decision.action == "ADD"
+    assert result.claim.confidence == pytest.approx(0.12)
+
+
+def test_credible_source_is_not_rejected(ingest):
+    ingest("Server A uses Python 3.10.", "wiki", "2025-01-15")
+    assert ingest("Server A migrated to Python 3.12.", "log", "2025-06-01").decision.action == (
+        "SUPERSEDE")
+
+
+def test_reject_claim_dated_before_the_entity_existed(pipeline, ingest, session):
+    pipeline.entities.upsert("Server C", type="system", exists_from="2025-03-01")
+    result = ingest("Server C uses Python 3.9", "wiki", "2024-01-10", recorded_at="2025-08-02")
+    assert result.decision.action == "REJECT"
+    assert result.decision.rule == "reject_predates_entity"
+    assert result.claim.status == "rejected"
+    assert "2025-03-01" in result.claim.rejection_reason
+
+
+def test_reject_window_that_ends_before_it_starts(ingest):
+    result = ingest("Server A uses Python 3.10.", "wiki", "2025-06-01", valid_to="2025-01-01")
+    assert result.decision.rule == "reject_invalid_interval"
+    assert result.claim.status == "rejected"
+
+
+# --- audit trail ----------------------------------------------------------------------
+
+def test_every_decision_is_logged_with_confidence_before_and_after(ingest, session):
+    m1 = ingest("Server A uses Python 3.10.", "wiki", "2025-01-15").claim
+    result = ingest("Server A uses Python 3.10", "log", "2025-02-01")
+    log = result.decision
+    assert log.action == "CORROBORATE" and log.source_id == result.claim.evidence[-1].source_id
+    assert log.confidence_before == {str(m1.id): pytest.approx(0.76)}
+    assert log.confidence_after[str(m1.id)] == pytest.approx(1 - 0.24 * 0.145)
+    assert log.recorded_at == datetime(2025, 2, 1)
+    assert [d.action for d in session.scalars(select(DecisionLog).order_by(DecisionLog.id))] == [
+        "ADD", "CORROBORATE"]
+
+
+def test_every_state_change_appends_a_revision(ingest, session):
+    m1 = ingest("Server A uses Python 3.10.", "wiki", "2025-01-15").claim
+    ingest("Server A migrated to Python 3.12.", "log", "2025-06-01")
+    revisions = session.scalars(
+        select(ClaimRevision).where(ClaimRevision.claim_id == m1.id).order_by(ClaimRevision.id)
+    ).all()
+    assert [(r.status, r.valid_to, r.recorded_at) for r in revisions] == [
+        ("active", None, datetime(2025, 1, 15)),
+        ("superseded", datetime(2025, 6, 1), datetime(2025, 6, 1)),
+    ]
+    assert all(r.decision_id is not None for r in revisions)
+
+
+# --- manual conflict resolution -------------------------------------------------------
+
+@pytest.fixture()
+def contested(ingest, session):
+    berlin = ingest("Alice's office is in Berlin.", "hr", "2025-02-01").claim
+    munich = ingest("Alice is based in Munich.", "directory", "2025-02-01").claim
+    return berlin, munich, session.scalars(select(Conflict)).one()
+
+
+def test_resolve_keep_a(contested, pipeline, session):
+    berlin, munich, conflict = contested
+    log = pipeline.resolve_conflict(conflict.id, "keep_a", note="confirmed with Alice")
+    assert log.action == "RESOLVE" and "confirmed with Alice" in log.reason
+    assert (berlin.status, munich.status) == ("active", "retracted")
+    assert munich.retracted_at == datetime(2025, 9, 1)
+    assert berlin.confidence == pytest.approx(0.8075)  # penalty lifted
+    assert (conflict.status, conflict.resolution) == ("resolved", "keep_a")
+    assert len(session.scalars(select(Claim)).all()) == 2  # loser kept
+
+
+def test_resolve_keep_b_takes_over_the_timeline_position(contested, pipeline, ingest):
+    berlin, munich, conflict = contested
+    paris = ingest("Alice relocated to the Paris office", "hr", "2025-06-01").claim
+    pipeline.resolve_conflict(conflict.id, "keep_b")
+    assert (berlin.status, munich.status) == ("retracted", "active")
+    assert munich.valid_to == datetime(2025, 6, 1)
+
+
+def test_resolve_keep_both(contested, pipeline, session):
+    berlin, munich, conflict = contested
+    pipeline.resolve_conflict(conflict.id, "keep_both")
+    assert (berlin.status, munich.status) == ("active", "active")
+    assert ("claim", munich.id, "claim", berlin.id) in edges(session, EdgeType.COEXISTS_WITH)
+
+
+def test_resolve_rejects_bad_input(contested, pipeline):
+    _, _, conflict = contested
+    with pytest.raises(ValueError):
+        pipeline.resolve_conflict(conflict.id, "coin_flip")
+    with pytest.raises(LookupError):
+        pipeline.resolve_conflict(9999, "keep_a")
+    pipeline.resolve_conflict(conflict.id, "keep_a")
+    with pytest.raises(ValueError):
+        pipeline.resolve_conflict(conflict.id, "keep_a")

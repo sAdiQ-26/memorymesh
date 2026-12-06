@@ -1,0 +1,326 @@
+# MemoryMesh architecture
+
+## 1. Overview
+
+```
+ statement + source
+        |
+        v
+  EXTRACT            text -> atomic claims (subject, predicate, value, time, scope, conditions)
+        |            RuleBasedExtractor by default; LLM extractor optional
+        v
+  CANDIDATE MATCH    resolve the entity; load believed claims for the same
+        |            subject + predicate ("slot" = same scope, plus other scopes)
+        v
+  CLASSIFY           ConflictEngine: 12 ordered rules, first match wins
+        |            -> ADD / CORROBORATE / SUPERSEDE / RETROACTIVE_INSERT /
+        |               REFINE / COEXIST / CONTRADICT / REJECT
+        v
+  APPLY + AUDIT      write claim, evidence, edges, conflict; recompute confidence;
+        |            append claim_revisions; write one decision_log row
+        v
+  PROPAGATE          re-check claims whose dependencies point at the changed slot
+                     -> MARK_STALE / CLEAR_STALE (each its own decision_log row)
+
+  SQLite (source of truth)  -->  networkx graph (rebuilt on demand)  -->  API / UI
+                            -->  QueryService (current, as-of valid time, as-of record time)
+```
+
+The database is the only state. The graph is a read-only view rebuilt from the `edges`
+table whenever it is needed, so the two cannot drift apart.
+
+Module map:
+
+| Package | Contents |
+|---|---|
+| `core/models.py` | SQLAlchemy tables and enums |
+| `core/predicates.py` | Predicate registry, value normalisation and comparison |
+| `core/timeutil.py` | Clock, date parsing, window helpers |
+| `core/schemas.py` | Pydantic models for the API and query results |
+| `extraction/` | `Extractor` and `ConflictJudge` protocols; rule-based and LLM implementations; entity resolution |
+| `engine/rules.py` | The rules (pure functions) and their order |
+| `engine/temporal.py` | `plan_insertion`: pure timeline arithmetic |
+| `engine/confidence.py` | Confidence formulas |
+| `engine/dependencies.py` | Dependency checks and staleness propagation |
+| `engine/pipeline.py` | `IngestionPipeline`: orchestration and all writes |
+| `graph/graph_store.py` | networkx view, lineage, dependents, Cytoscape export |
+| `retrieval/` | `QueryService`, natural-language parser, ranking, embeddings |
+| `api/` | FastAPI factory, routes, serializers |
+| `demo/` | Scenario and runner |
+
+## 2. Data model
+
+A **claim** is one atomic statement: `(subject entity, predicate, value)` with a scope and
+two kinds of time.
+
+| Table | Purpose |
+|---|---|
+| `entities` | Canonical name, aliases, type, optional `exists_from` |
+| `sources` | Name, kind, reliability (0 to 1) |
+| `claims` | The statement, validity window, status, stale flag, stored confidence, links to the claims it supersedes or refines |
+| `claim_evidence` | One row per statement supporting a claim: source, raw text, extraction confidence, event time |
+| `claim_revisions` | Append-only snapshots of a claim's mutable state (window, status, confidence, stale flag), each with the record time and the decision that caused it |
+| `edges` | Typed graph edges: SUPERSEDES, REFINES, CONTRADICTS, COEXISTS_WITH, DEPENDS_ON, DERIVED_FROM, SUPPORTS (source→claim), ABOUT (claim→entity) |
+| `conflicts` | A contradiction between two claims: open or resolved, and how |
+| `dependencies` | A condition a claim rests on: `(entity, predicate) operator value` |
+| `decision_log` | One row per decision: action, rule, reason, input text, affected claims, confidence before and after |
+
+**Statuses**: `active`, `superseded`, `refined`, `contested` are *believed* (they can
+answer a query for the right time). `rejected` and `retracted` are stored but never
+believed. **Stale is a flag**, not a status: a stale claim is still active, with a warning.
+
+**Two time axes.**
+
+- *Valid time* (`valid_from`, `valid_to`): when the fact held in the world. Windows are
+  half-open, `[valid_from, valid_to)`; `valid_to = NULL` means "still holds".
+- *Record time* (`recorded_at`, and `claim_revisions.recorded_at`): when the system
+  learned or changed something.
+
+`claim_revisions` is what makes "what did the system believe on May 1?" exact: the query
+takes, for each claim, the latest revision recorded on or before May 1, and ignores claims
+recorded later. All datetimes are naive UTC.
+
+**Predicate registry** (`core/predicates.py`). Each predicate declares:
+
+| Field | Effect |
+|---|---|
+| cardinality (single or multi) | Single: a new different value competes with the old one. Multi: values coexist. |
+| time-varying | Whether a later different value is a change over time (supersession) or a contradiction. |
+| half-life (days) | Time decay of confidence. |
+| value type | `version` (3.11 is more specific than 3), `org_path` (Engineering/Platform is more specific than Engineering), `string`. |
+
+Registered: `uses_python_version`, `uses_postgres_version`, `uses_node_version`,
+`office_location`, `works_in`, `supports_library`, `speaks_language`, `born_in`. An
+unregistered predicate is treated as multi-valued and not time-varying, which is the safe
+default: nothing is overwritten.
+
+## 3. The rules
+
+`engine/rules.py`. Each rule is a pure function `RuleContext -> Decision | None`. They are
+tried in this order and the first one that returns a decision wins.
+
+| # | Rule | Fires when | Action |
+|---|---|---|---|
+| 1 | `reject_invalid_interval` | The window ends on or before it starts | REJECT |
+| 2 | `reject_predates_entity` | Dated before the subject's `exists_from` | REJECT |
+| 3 | `corroborate_same_value` | A believed claim in the slot, valid at that time, has the same value | CORROBORATE |
+| 4 | `corroborate_less_specific` | The new value is a vaguer form of an existing one | CORROBORATE |
+| 5 | `refine_more_specific` | The new value is a more specific form of an existing one, and nothing else in the slot conflicts | REFINE |
+| 6 | `coexist_multi_valued` | The predicate is multi-valued and other values exist | COEXIST |
+| 7 | `reject_low_credibility` | A weak statement contradicts a believed claim (thresholds below) | REJECT |
+| 8 | `contradict_same_period` | Different value for the same period, neither clearly more credible | CONTRADICT (or COEXIST if the optional judge says compatible) |
+| 9 | `extend_same_value_backward` | Same value as the next later claim, observed earlier | CORROBORATE, start moved back |
+| 10 | `supersede_or_retroactive` | Single-valued, time-varying, a different value at a different time | SUPERSEDE if it becomes the latest, else RETROACTIVE_INSERT |
+| 11 | `coexist_different_context` | The same attribute has a value in another scope | COEXIST |
+| 12 | `add_new` | Nothing to reconcile with | ADD |
+
+"Slot" means claims with the same subject, predicate and scope. "Targets" are the believed
+slot claims whose window contains the new claim's start (for a predicate that is not
+time-varying, every believed claim in the slot).
+
+Thresholds for rule 7 (`rules.py`):
+
+- `ESTABLISHED_CONFIDENCE = 0.7` and `REJECT_RATIO = 0.5`: if the strongest conflicting
+  claim has stored confidence ≥ 0.7 and the new statement's strength is under half of that
+  claim's effective confidence, reject.
+- `MIN_CREDIBLE_STRENGTH = 0.3`: a statement weaker than 0.3 (and weaker than the claim it
+  contradicts) can never overturn anything. It can still add new facts.
+
+"Same period" for rule 8 means: the predicate is not time-varying, or both claims have the
+same `valid_from`.
+
+The only place a language model can influence a decision is rule 8, through the optional
+`ConflictJudge`. It can turn a CONTRADICT into a COEXIST. No judge is configured by default.
+
+## 4. Timeline insertion
+
+`engine/temporal.py: plan_insertion(timeline, valid_from, valid_to)` is pure arithmetic
+over one slot's believed claims. SUPERSEDE and RETROACTIVE_INSERT are the same operation;
+the name depends only on whether the new claim ends up last.
+
+- The claim whose window contains the new start is clipped to end there (the predecessor).
+- The new claim ends at its own `valid_to`, or at the start of the next later claim,
+  whichever is earlier.
+- If the new claim is bounded and ends before the predecessor's old end, the predecessor
+  **resumes**: a continuation claim is created for the remainder, linked with DERIVED_FROM
+  and given copies of the predecessor's evidence and dependencies.
+
+Example (demo case 2), learned in July:
+
+```
+before:  3.10 [Jan 15 ------------------- Jun 1)  3.12 [Jun 1 ---
+insert:  3.11 [Apr 1 - May 1)
+after:   3.10 [Jan 15 - Apr 1)  3.11 [Apr 1 - May 1)  3.10 [May 1 - Jun 1)  3.12 [Jun 1 ---
+```
+
+The final timeline does not depend on arrival order (tested with all six orderings of
+three statements in `tests/test_conflict_engine.py`).
+
+## 5. Confidence
+
+`engine/confidence.py`. Stored confidence is always recomputed from evidence and open
+conflicts. It is never adjusted incrementally.
+
+**Strength of one statement**
+
+\[ s = \text{source reliability} \times \text{extraction confidence} \]
+
+The rule-based extractor gives 0.95 to a pattern match, 0.8 to the generic
+"X's attribute is value" pattern, and 0.6 to hedged statements ("I heard...").
+Default reliability by source kind: log 0.9, api 0.9, user statement 0.8, document 0.75,
+agent inference 0.5, hearsay 0.2.
+
+**Support from independent sources (noisy-OR)**
+
+\[ \text{support} = 1 - \prod_{i \in \text{sources}} (1 - s_i) \]
+
+where \(s_i\) is the best strength from source \(i\). Repeating a statement from the same
+source adds an evidence row but no confidence.
+
+**Contradiction penalty**
+
+\[ \text{confidence} = \text{support} \times \prod_{o \in \text{open opponents}} (1 - 0.5 \times \text{support}_o) \]
+
+Each side of an open conflict is penalised by the other side's un-penalised support.
+Resolving the conflict removes the penalty.
+
+**Time decay (read time only, never stored)**
+
+\[ \text{effective} = \text{confidence} \times 0.5^{\,\text{age} / \text{half-life}} \]
+
+Age is measured from the last time the claim was confirmed (its latest evidence event
+time) to the time asked about. Decay applies only to open-ended claims of time-varying
+predicates. A closed window is a statement about the past and does not decay.
+
+Worked numbers from the demo:
+
+| Case | Calculation | Result |
+|---|---|---|
+| One source (ops wiki) | 0.8 × 0.95 | 0.76 |
+| Server B, three sources | 1 − (1−0.76)(1−0.855)(1−0.8075) | 0.993 |
+| Alice, contested | 0.8075 × (1 − 0.5 × 0.8075) | 0.48 each |
+| Rumour about Python 2.7 | 0.2 × 0.6 = 0.12, against 0.87 effective; 0.12 < 0.5 × 0.87 | rejected |
+| Server A 3.12 read on 1 Sep | 0.972 × 0.5^(88/365) | 0.82 |
+
+## 6. Dependencies and staleness
+
+A dependency is a condition, not a pointer to a specific claim:
+`claim depends on (entity, predicate) operator value`, for example
+"supports legacy-auth-lib" depends on `(Server A, uses_python_version) <= 3.11`.
+Conditions come from the text ("(requires Python <= 3.11)") or the `depends_on` field.
+
+After any decision changes a slot, `DependencyManager.reevaluate_slot` re-checks every
+claim with a condition on that slot against the slot's current value:
+
+- condition now false → `is_stale = True`, a MARK_STALE decision, a revision row
+- condition true again → flag cleared, a CLEAR_STALE decision
+- claims that depend on a claim that just changed are re-checked in turn (transitively)
+
+Versions are compared at the precision of the required value: 3.11.4 satisfies `<= 3.11`.
+
+## 7. Retrieval
+
+`retrieval/query.py: QueryService`.
+
+- `get(subject, predicate, context, as_of_valid_time, as_of_record_time)`: reconstructs
+  each claim's state at the record time, keeps believed claims whose window contains the
+  valid time and whose scope is compatible, drops a claim when its refinement is also
+  present, and ranks the rest.
+- `profile(subject)`: one answer per predicate. `history(subject, predicate)`: every claim
+  including superseded, rejected and retracted ones.
+- `ask(question)`: `retrieval/nl_parser.py` finds the subject (known entity names and
+  aliases), the predicate (registry keywords), a scope ("in staging"), one date, and
+  whether it is a belief question ("believe", "knew", "thought": the date becomes record
+  time) or a history question. If no entity is named it falls back to a similarity search
+  over current claims.
+
+**Ranking**
+
+\[ \text{score} = \text{relevance} \times \text{effective confidence} \times \text{context match} \times \text{recency} \]
+
+| Factor | Value |
+|---|---|
+| relevance | 1.0 for structured lookups; cosine similarity in the search fallback |
+| context match | 1.0 same scope; 0.9 scoped claim for an unscoped question; 0.6 general claim for a scoped question; 0 (excluded) for a different scope |
+| recency | 0.5 + 0.5 × 0.5^(age in days / 365), from `valid_from` |
+
+Every answer carries: value, status, validity window, effective and stored confidence,
+sources, open conflicts, rejected challengers and the stale flag with its reason.
+
+## 8. Extraction and embeddings
+
+- `Extractor.extract(text, reference_time) -> list[ExtractedClaim]`.
+  `RuleBasedExtractor` is regular expressions over a fixed set of sentence shapes.
+  `LLMExtractor` asks a model for JSON and falls back to the rule-based extractor on any
+  failure.
+- `ConflictJudge.judge(new, existing) -> CONTRADICTORY | COMPATIBLE | UNSURE`. Used only
+  by rule 8.
+- `Embedder`: `HashingEmbedder` (words and character trigrams hashed into 512 dimensions)
+  is the default. It is used to map unseen predicate names onto registered ones (threshold
+  0.72) and for the search fallback. It is lexical, not semantic.
+
+## 9. Decisions
+
+Choices made where the specification was open. Each is the simplest option that kept the
+behaviour correct.
+
+1. **Naive UTC datetimes and half-open windows** `[from, to)` everywhere. No overlap or
+   gap at a boundary.
+2. **Integer primary keys.** Simple and readable in the demo; UUIDs matter only for
+   distributed writes.
+3. **Evidence is its own table.** Corroboration adds a row to `claim_evidence` rather than
+   creating a duplicate claim. Confidence is recomputed from those rows.
+4. **Stale is a flag, not a status.** A claim can be active and stale at once.
+5. **`claim_revisions` is append-only** and is the basis of record-time queries.
+6. **`recorded_at` can be set by the caller**, and the clock is injectable. Needed for
+   backfills, the demo and deterministic tests.
+7. **Separate `edges` and `conflicts` tables.** Edges are the graph; a conflict has its
+   own lifecycle (open, resolved, how).
+8. **Dependencies are conditions**, not claim-to-claim pointers, so they survive the
+   claim they were checked against being superseded.
+9. **`exists_from` on entities** gives "temporally impossible" a concrete meaning.
+10. **One timeline-insertion algorithm** for SUPERSEDE and RETROACTIVE_INSERT, so arrival
+    order cannot change the result.
+11. **A bounded retroactive insert splits its predecessor** and creates a continuation
+    claim. This is not done when the predecessor is contested or refined.
+12. **An explicit end date is cut back** to the start of the next later claim.
+13. **Same-source repeats do not corroborate.** Noisy-OR takes the best strength per source.
+14. **The contradiction penalty uses the opponent's un-penalised support**, so the result
+    does not depend on the order of recomputation.
+15. **Decay is measured from the last confirmation**, and only for open-ended claims of
+    time-varying predicates.
+16. **A slot is subject + predicate + exact scope.** A claim in a different scope always
+    coexists, including unscoped next to scoped.
+17. **"Same period"** means a timeless predicate or equal `valid_from`. A different value
+    at a later time on a time-varying predicate is a change, not a contradiction.
+18. **REFINE only when nothing else in the slot conflicts.**
+19. **A CONTRADICT claim inherits a closed window** from the claim it contradicts.
+20. **Conflicts are never resolved automatically**, even when later evidence heavily
+    favours one side: more sources raise that side's confidence, but the conflict stays
+    open until someone resolves it. **A rejected claim is never revived**: if a credible
+    source later states the same value, that statement is judged on its own as a new
+    claim. See `HANDOFF.md`.
+21. **The losing side of a resolved conflict is `retracted`**, with `retracted_at`, and
+    kept.
+22. **Unknown predicates are multi-valued and not time-varying**: they can never overwrite.
+23. **`Extractor` and `ConflictJudge` are separate interfaces.** Extraction can use a
+    model without the model deciding conflicts.
+24. **No default LLM model id.** It must be set in the environment.
+25. **Dependency checks use the record time of the triggering decision.** A change dated
+    in the future is evaluated when it is recorded, not when it takes effect.
+26. **Registry names**: `uses_postgres_version` (not a generic database version);
+    `uses_node_version` and `born_in` added.
+27. **Extra `Action` values** for the audit log: UNPARSED, MARK_STALE, CLEAR_STALE, RESOLVE.
+28. **Modules beyond the specified tree**: `core/timeutil.py`, `core/predicates.py`,
+    `engine/types.py`, `engine/store.py`, `engine/pipeline.py`, `extraction/entities.py`,
+    `retrieval/embeddings.py`, `api/deps.py`, `api/serializers.py`.
+29. **App factory, no module-level `app`**, so importing the API never creates a database
+    file. Run with `uvicorn memorymesh.api.main:create_app --factory`.
+30. **Batch ingest is one transaction.** One invalid item rolls back the batch.
+31. **A date-only `as_of_record_time` means the end of that day**, so it includes what was
+    learned that day. `as_of_valid_time` means the start of the day.
+32. **In a tie, the claim recorded first is listed first** (contested claims have equal
+    scores).
+33. **`/demo/run` always uses the rule-based extractor** and fixes the API clock at the
+    scenario's date, so the result is reproducible and matches the report.
+34. **Python 3.12+ and SQLAlchemy 2.0 or 2.1.** Developed on Python 3.14 with SQLAlchemy 2.1.

@@ -1,0 +1,187 @@
+# MemoryMesh demo scenario.
+#
+# Statements are ingested in the order the system learned them (recorded_at).
+# `case` ties each step to one of the behaviours being demonstrated:
+#   1 supersession          4 unresolved contradiction   7 refinement
+#   2 retroactive insert    5 rejection                  8 dependency staleness
+#   3 context coexistence   6 corroboration              9 bitemporal queries
+#
+# `expect` is checked when the demo runs; a mismatch is reported, not hidden.
+
+now: 2025-09-01   # simulated "today" for queries and time decay
+
+sources:
+  ops_wiki:         {name: ops wiki,         kind: document, reliability: 0.8}
+  runbook:          {name: runbook,          kind: document, reliability: 0.75}
+  deploy_log:       {name: deploy log,       kind: log,      reliability: 0.9}
+  monitoring:       {name: monitoring agent, kind: api,      reliability: 0.85}
+  infra_inventory:  {name: infra inventory,  kind: api,      reliability: 0.9}
+  hr_system:        {name: hr system,        kind: api,      reliability: 0.85}
+  office_directory: {name: office directory, kind: document, reliability: 0.85}
+  slack_rumor:      {name: slack rumor,      kind: hearsay,  reliability: 0.2}
+
+entities:
+  - {name: Server A,  type: system, aliases: [server-a, srv-a], exists_from: 2024-06-01}
+  - {name: Server B,  type: system, aliases: [server-b]}
+  - {name: Server C,  type: system, exists_from: 2025-03-01}
+  - {name: Orders DB, type: system, aliases: [orders database]}
+  - {name: Alice,     type: person}
+  - {name: Bob,       type: person}
+
+steps:
+  - case: 1
+    title: First fact about Server A
+    ingest: {text: "Server A uses Python 3.10.", source: ops_wiki,
+             event_time: 2025-01-15, recorded_at: 2025-01-15}
+    expect: ADD
+
+  - case: 8
+    title: A claim that depends on the Python version
+    ingest: {text: "Server A supports legacy-auth-lib (requires Python <= 3.11).",
+             source: runbook, event_time: 2025-02-01, recorded_at: 2025-02-01}
+    expect: ADD
+
+  - case: 4
+    title: HR system gives Alice's office
+    ingest: {text: "Alice's office is in Berlin.", source: hr_system,
+             event_time: 2025-02-01, recorded_at: 2025-02-10}
+    expect: ADD
+
+  - case: 4
+    title: An equally reliable source disagrees for the same period
+    ingest: {text: "Alice is based in Munich.", source: office_directory,
+             event_time: 2025-02-01, recorded_at: 2025-02-11}
+    expect: CONTRADICT
+
+  - case: 3
+    title: Staging database version
+    ingest: {text: "Orders DB runs Postgres 16 in staging.", source: infra_inventory,
+             event_time: 2025-03-01, recorded_at: 2025-03-01}
+    expect: ADD
+
+  - case: 3
+    title: Production runs a different version, and that is not a conflict
+    ingest: {text: "Orders DB runs Postgres 14 in production.", source: infra_inventory,
+             event_time: 2025-03-01, recorded_at: 2025-03-01}
+    expect: COEXIST
+
+  - case: 6
+    title: First source for Server B
+    ingest: {text: "Server B uses Python 3.11.", source: ops_wiki,
+             event_time: 2025-03-10, recorded_at: 2025-03-10}
+    expect: ADD
+
+  - case: 6
+    title: Second independent source confirms it
+    ingest: {text: "Server B runs Python 3.11.", source: deploy_log,
+             event_time: 2025-03-11, recorded_at: 2025-03-11}
+    expect: CORROBORATE
+
+  - case: 6
+    title: Third independent source, different wording and alias
+    ingest: {text: "server-b is on Py 3.11", source: monitoring,
+             event_time: 2025-03-12, recorded_at: 2025-03-12}
+    expect: CORROBORATE
+
+  - case: 7
+    title: Broad statement about Bob
+    ingest: {text: "Bob works in Engineering.", source: hr_system,
+             event_time: 2025-03-15, recorded_at: 2025-03-15}
+    expect: ADD
+
+  - case: 7
+    title: A more specific, compatible statement
+    ingest: {text: "Bob works on the Platform team in Engineering.", source: hr_system,
+             event_time: 2025-05-20, recorded_at: 2025-05-20}
+    expect: REFINE
+
+  - case: 1
+    title: Server A is upgraded (canonical supersession; also breaks the dependency, case 8)
+    ingest: {text: "Server A migrated to Python 3.12.", source: deploy_log,
+             event_time: 2025-06-01, recorded_at: 2025-06-01}
+    expect: SUPERSEDE
+    expect_follow_up: MARK_STALE
+
+  - case: 6
+    title: Monitoring confirms the upgrade
+    ingest: {text: "server-a is running Py 3.12", source: monitoring,
+             event_time: 2025-06-05, recorded_at: 2025-06-05}
+    expect: CORROBORATE
+
+  - case: 2
+    title: A log that arrives late describes the past
+    ingest: {text: "Server A briefly ran Python 3.11 in April 2025.", source: deploy_log,
+             recorded_at: 2025-07-10}
+    expect: RETROACTIVE_INSERT
+
+  - case: 5
+    title: Hearsay contradicts strong, corroborated evidence
+    ingest: {text: "I heard Server A runs Python 2.7 now.", source: slack_rumor,
+             event_time: 2025-08-01, recorded_at: 2025-08-01}
+    expect: REJECT
+
+  - case: 5
+    title: A claim dated before its subject existed
+    ingest: {text: "Server C ran Python 3.9 in January 2024.", source: ops_wiki,
+             recorded_at: 2025-08-02}
+    expect: REJECT
+
+  - case: 9
+    title: What is true now?
+    ask: "What Python version does Server A use?"
+    expect_value: "3.12"
+    expect_status: active
+
+  - case: 9
+    title: What was true in March, given everything known today?
+    ask: "What Python version did Server A use as of March 2025?"
+    expect_value: "3.10"
+
+  - case: 9
+    title: What did the system believe on May 1, before the late log arrived?
+    ask: "What did the system believe on May 1 about Server A's Python version?"
+    expect_value: "3.10"
+    expect_status: active
+
+  - case: 2
+    title: The retroactive insert changed what we now know about April
+    ask: "What Python version was Server A running on April 15?"
+    expect_value: "3.11"
+
+  - case: 3
+    title: Scoped query, staging
+    ask: "Which Postgres version does Orders DB run in staging?"
+    expect_value: "16"
+
+  - case: 3
+    title: Scoped query, production
+    ask: "Which Postgres version does Orders DB run in production?"
+    expect_value: "14"
+
+  - case: 4
+    title: A contested fact is answered with its conflict attached
+    ask: "Where is Alice's office?"
+    expect_status: contested
+    expect_conflicts: 1
+
+  - case: 6
+    title: Three sources, one claim
+    ask: "What Python version does Server B use?"
+    expect_value: "3.11"
+    expect_sources: 3
+
+  - case: 7
+    title: The most specific answer wins
+    ask: "Which team does Bob work in?"
+    expect_value: Engineering/Platform
+
+  - case: 8
+    title: The dependent claim is still returned, with a staleness warning
+    ask: "Does Server A support legacy-auth-lib?"
+    expect_value: legacy-auth-lib
+    expect_stale: true
+
+  - case: 2
+    title: Full history, including the rejected claim
+    ask: "Show the history of Server A's Python version"
+    expect_history: ["3.10", "3.11", "3.10", "3.12", "2.7"]

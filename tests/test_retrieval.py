@@ -1,0 +1,292 @@
+"""Retrieval: current truth, as-of queries on both time axes, history, ranking, NL parsing."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+import pytest
+
+from memorymesh.retrieval import ranking
+from memorymesh.retrieval.nl_parser import find_predicate, find_subject, parse_question
+from memorymesh.retrieval.query import QueryService
+
+PY = "uses_python_version"
+NAMES = {"Server A": ["server-a", "srv-a"], "Orders DB": [], "Alice": [], "Bob": []}
+REFERENCE = datetime(2025, 9, 1)
+
+
+@pytest.fixture()
+def query(session, clock):
+    return QueryService(session, clock=clock)
+
+
+@pytest.fixture()
+def canonical(ingest):
+    """The canonical example: 3.10 from January, 3.12 from June."""
+    ingest("Server A uses Python 3.10.", "wiki", "2025-01-15")
+    ingest("Server A migrated to Python 3.12.", "log", "2025-06-01")
+
+
+# --- current truth and valid time ------------------------------------------------
+
+def test_current_truth_returns_latest_value_with_full_detail(canonical, query):
+    result = query.get("Server A", PY)
+    assert result.found
+    top = result.answer
+    assert (top.value, top.status) == ("3.12", "active")
+    assert top.valid_from == datetime(2025, 6, 1) and top.valid_to is None
+    assert [s.name for s in top.sources] == ["deploy log"]
+    assert 0 < top.confidence < top.stored_confidence  # time decay applied at read time
+    assert result.open_conflicts == [] and result.alternatives == []
+
+
+def test_as_of_valid_time_returns_the_value_that_held_then(canonical, query):
+    result = query.get("Server A", PY, as_of_valid_time="2025-03-01")
+    assert result.answer.value == "3.10"
+    assert result.answer.status == "superseded"
+    assert result.answer.valid_to == datetime(2025, 6, 1)
+
+
+def test_validity_window_is_half_open(canonical, query):
+    assert query.get("Server A", PY, as_of_valid_time="2025-05-31").answer.value == "3.10"
+    assert query.get("Server A", PY, as_of_valid_time="2025-06-01").answer.value == "3.12"
+
+
+def test_no_answer_before_the_first_claim(canonical, query):
+    result = query.get("Server A", PY, as_of_valid_time="2024-12-01")
+    assert not result.found and result.answer is None
+    assert "No memory" in result.text
+
+
+def test_unknown_subject_and_alias_lookup(canonical, query, pipeline):
+    assert not query.get("Server Z", PY).found
+    pipeline.entities.upsert("Server A", aliases=["srv-a"])
+    assert query.get("srv-a", PY).answer.value == "3.12"
+
+
+def test_superseded_claims_do_not_decay(canonical, query):
+    """A closed window is a statement about the past; its confidence is not decayed."""
+    top = query.get("Server A", PY, as_of_valid_time="2025-03-01").answer
+    assert top.confidence == pytest.approx(top.stored_confidence)
+
+
+# --- record time (bitemporal) ----------------------------------------------------
+
+def test_as_of_record_time_ignores_what_was_learned_later(canonical, query):
+    result = query.get("Server A", PY, as_of_record_time="2025-05-01")
+    assert (result.answer.value, result.answer.status) == ("3.10", "active")
+    assert result.answer.valid_to is None  # on May 1 nobody knew it would end in June
+
+
+def test_retroactive_insert_changes_valid_time_answer_but_not_past_belief(canonical, ingest, query):
+    ingest("Server A briefly ran Python 3.11 in April 2025.", "log", recorded_at="2025-07-10")
+    # With today's knowledge, April 15 was 3.11.
+    assert query.get("Server A", PY, as_of_valid_time="2025-04-15").answer.value == "3.11"
+    # What we believed on June 15 about April 15: still 3.10, the log had not arrived.
+    earlier = query.get("Server A", PY, as_of_valid_time="2025-04-15",
+                        as_of_record_time="2025-06-15")
+    assert earlier.answer.value == "3.10"
+    assert earlier.answer.valid_to == datetime(2025, 6, 1)
+    # After the bounded insert the original value resumes until the upgrade.
+    assert query.get("Server A", PY, as_of_valid_time="2025-05-15").answer.value == "3.10"
+
+
+def test_record_time_before_anything_was_known(canonical, query):
+    assert not query.get("Server A", PY, as_of_record_time="2025-01-01").found
+
+
+def test_sources_are_limited_to_those_known_at_record_time(ingest, query):
+    ingest("Server B uses Python 3.11.", "wiki", "2025-03-10")
+    ingest("Server B runs Python 3.11.", "log", "2025-03-20")
+    then = query.get("Server B", PY, as_of_record_time="2025-03-15").answer
+    now = query.get("Server B", PY).answer
+    assert [s.name for s in then.sources] == ["ops wiki"]
+    assert len(now.sources) == 2
+    assert then.stored_confidence < now.stored_confidence
+
+
+# --- context, contradictions, refinement, staleness ------------------------------
+
+@pytest.fixture()
+def scoped(ingest):
+    ingest("Orders DB runs Postgres 16 in staging.", "monitor", "2025-03-01")
+    ingest("Orders DB runs Postgres 14 in production.", "monitor", "2025-03-01")
+
+
+def test_scoped_query_returns_only_that_scope(scoped, query):
+    staging = query.get("Orders DB", "uses_postgres_version", {"environment": "staging"})
+    production = query.get("Orders DB", "uses_postgres_version", {"environment": "production"})
+    assert (staging.answer.value, staging.alternatives) == ("16", [])
+    assert (production.answer.value, production.alternatives) == ("14", [])
+
+
+def test_unscoped_query_returns_every_scope(scoped, query):
+    result = query.get("Orders DB", "uses_postgres_version")
+    values = {result.answer.value} | {a.value for a in result.alternatives}
+    assert values == {"14", "16"}
+    assert result.open_conflicts == []  # different scopes are not a conflict
+
+
+def test_contested_answer_carries_its_conflict(ingest, query):
+    ingest("Alice's office is in Berlin.", "hr", "2025-02-01")
+    ingest("Alice is based in Munich.", "directory", "2025-02-01")
+    result = query.get("Alice", "office_location")
+    assert result.answer.status == "contested"
+    assert result.answer.value == "Berlin"  # tie: the incumbent is listed first
+    assert [a.value for a in result.alternatives] == ["Munich"]
+    assert len(result.open_conflicts) == 1
+    note = result.open_conflicts[0]
+    assert note.claim_id == result.answer.claim_id
+    assert (note.other_value, note.other_sources) == ("Munich", ["office directory"])
+    assert "unresolved conflict" in result.text and "Munich" in result.text
+
+
+def test_resolved_conflict_is_no_longer_reported(ingest, query, pipeline):
+    ingest("Alice's office is in Berlin.", "hr", "2025-02-01")
+    ingest("Alice is based in Munich.", "directory", "2025-02-01")
+    conflict_id = query.get("Alice", "office_location").open_conflicts[0].conflict_id
+    pipeline.resolve_conflict(conflict_id, "keep_b")
+    result = query.get("Alice", "office_location")
+    assert (result.answer.value, result.answer.status) == ("Munich", "active")
+    assert result.open_conflicts == [] and result.alternatives == []
+
+
+def test_refinement_is_the_answer_and_hides_the_broader_claim(ingest, query):
+    ingest("Bob works in Engineering.", "hr", "2025-03-15")
+    ingest("Bob works on the Platform team in Engineering.", "hr", "2025-05-20")
+    result = query.get("Bob", "works_in")
+    assert result.answer.value == "Engineering/Platform"
+    assert result.alternatives == []
+    # Before the refinement was true, the broader claim is the answer.
+    assert query.get("Bob", "works_in", as_of_valid_time="2025-04-01").answer.value == "Engineering"
+
+
+def test_rejected_claim_is_reported_but_never_the_answer(canonical, ingest, query):
+    ingest("I heard Server A runs Python 2.7 now.", "rumor", "2025-08-01")
+    result = query.get("Server A", PY)
+    assert result.answer.value == "3.12"
+    assert len(result.rejected_challenges) == 1 and "2.7" in result.rejected_challenges[0]
+    # A question about March is not told about a rumour dated August.
+    assert query.get("Server A", PY, as_of_valid_time="2025-03-01").rejected_challenges == []
+
+
+def test_stale_claim_is_returned_with_a_warning(ingest, query):
+    ingest("Server A uses Python 3.10.", "wiki", "2025-01-15")
+    ingest("Server A supports legacy-auth-lib (requires Python <= 3.11).", "wiki", "2025-02-01")
+    assert not query.get("Server A", "supports_library").answer.is_stale
+    ingest("Server A migrated to Python 3.12.", "log", "2025-06-01")
+    result = query.get("Server A", "supports_library")
+    assert result.answer.is_stale and "3.12" in result.answer.stale_reason
+    assert "stale" in result.text
+    # Bitemporal: on March 1 the system had no reason to doubt it.
+    assert not query.get("Server A", "supports_library",
+                         as_of_record_time="2025-03-01").answer.is_stale
+
+
+# --- history, profile, search ----------------------------------------------------
+
+def test_history_lists_every_claim_including_rejected(canonical, ingest, query):
+    ingest("I heard Server A runs Python 2.7 now.", "rumor", "2025-08-01")
+    history = query.history("Server A", PY)
+    assert [(h.value, h.status) for h in history] == [
+        ("3.10", "superseded"), ("3.12", "active"), ("2.7", "rejected")]
+    assert history[2].rejection_reason
+
+
+def test_profile_answers_every_predicate(canonical, ingest, query):
+    ingest("Server A supports requests.", "wiki", "2025-02-01")
+    profile = query.profile("Server A")
+    assert {a.predicate for a in profile} == {PY, "supports_library"}
+    assert query.profile("Nobody") == []
+
+
+def test_search_fallback_finds_claims_without_a_named_entity(canonical, scoped, query):
+    response = query.ask("anything about postgres?")
+    assert response.parsed.subject is None
+    assert response.answers and response.answers[0].predicate == "uses_postgres_version"
+
+
+# --- ranking ---------------------------------------------------------------------
+
+def test_context_match_values():
+    staging = {"environment": "staging"}
+    assert ranking.context_match({}, {}) == 1.0
+    assert ranking.context_match(staging, {"environment": "Staging"}) == 1.0
+    assert ranking.context_match({}, staging) == ranking.SCOPED_FOR_UNSCOPED_QUERY
+    assert ranking.context_match(staging, {}) == ranking.GENERAL_FOR_SCOPED_QUERY
+    assert ranking.context_match(staging, {"environment": "production"}) == 0.0
+    assert ranking.context_match(staging, {"region": "eu"}) == ranking.GENERAL_FOR_SCOPED_QUERY
+
+
+def test_recency_and_score():
+    at = datetime(2025, 9, 1)
+    assert ranking.recency(at, at) == 1.0
+    assert ranking.recency(datetime(2024, 9, 1), at) == pytest.approx(0.75, abs=1e-3)
+    assert ranking.recency(datetime(2000, 1, 1), at) == pytest.approx(0.5, abs=1e-3)
+    assert ranking.score(1.0, 0.8, 0.9, 0.5) == pytest.approx(0.36)
+    assert ranking.score(0.0, 0.8, 0.9, 0.5) == 0.0
+
+
+def test_exact_scope_outranks_a_general_claim(ingest, query):
+    ingest("Orders DB runs Postgres 15.", "monitor", "2025-03-01")
+    ingest("Orders DB runs Postgres 16 in staging.", "monitor", "2025-03-01")
+    result = query.get("Orders DB", "uses_postgres_version", {"environment": "staging"})
+    assert result.answer.value == "16"
+    assert [a.value for a in result.alternatives] == ["15"]
+    assert result.answer.score > result.alternatives[0].score
+
+
+# --- natural-language parser -------------------------------------------------------
+
+def test_find_subject_prefers_longest_match_and_aliases():
+    assert find_subject("what runs on srv-a?", NAMES) == "Server A"
+    assert find_subject("Where is Alice's office?", NAMES) == "Alice"
+    assert find_subject("Tell me about the weather", NAMES) is None
+
+
+@pytest.mark.parametrize("question, predicate", [
+    ("What Python version does Server A use?", "uses_python_version"),
+    ("Which Postgres version does Orders DB run?", "uses_postgres_version"),
+    ("Where is Alice's office?", "office_location"),
+    ("Which team does Bob work in?", "works_in"),
+    ("Does Server A support legacy-auth-lib?", "supports_library"),
+    ("What is the meaning of life?", None),
+])
+def test_find_predicate(question, predicate):
+    assert find_predicate(question) == predicate
+
+
+def test_parse_valid_time_question():
+    parsed = parse_question("What Python version did Server A use as of March 2025?",
+                            NAMES, REFERENCE)
+    assert (parsed.subject, parsed.predicate, parsed.mode) == ("Server A", PY, "current")
+    assert parsed.as_of_valid_time == datetime(2025, 3, 1)
+    assert parsed.as_of_record_time is None
+
+
+def test_parse_belief_question_sets_record_time_to_end_of_day():
+    parsed = parse_question(
+        "What did the system believe on May 1 about Server A's Python version?",
+        NAMES, REFERENCE)
+    assert parsed.as_of_valid_time is None
+    assert parsed.as_of_record_time == datetime(2025, 5, 1, 23, 59, 59)
+
+
+def test_parse_scope_and_history():
+    scoped = parse_question("Which Postgres version does Orders DB run in prod?",
+                            NAMES, REFERENCE)
+    assert scoped.context == {"environment": "production"}
+    history = parse_question("Show the history of Server A's Python version", NAMES, REFERENCE)
+    assert history.mode == "history" and history.as_of_valid_time is None
+
+
+def test_ask_end_to_end(canonical, query):
+    now = query.ask("What Python version does Server A use?")
+    assert now.answers[0].answer.value == "3.12"
+    march = query.ask("What Python version did Server A use as of March 2025?")
+    assert march.answers[0].answer.value == "3.10"
+    believed = query.ask("What did the system believe on May 1 about Server A's Python version?")
+    assert believed.answers[0].answer.value == "3.10"
+    assert believed.answers[0].answer.status == "active"
+    history = query.ask("Show the history of Server A's Python version")
+    assert [h.value for h in history.history] == ["3.10", "3.12"] and history.answers == []

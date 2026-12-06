@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MemoryMesh</title>
+  <link rel="stylesheet" href="/ui/style.css">
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>MemoryMesh</h1>
+      <span class="tagline">Conflict-aware memory for AI agents</span>
+    </div>
+    <div class="header-right">
+      <span id="clock" class="badge" title="The time the system treats as now"></span>
+      <span id="extractor" class="badge"></span>
+      <button id="run-demo" class="primary">Load demo scenario</button>
+      <button id="reset">Clear memory</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="graph-pane">
+      <div class="toolbar">
+        <div class="legend" id="legend"></div>
+        <div class="toggles">
+          <label><input type="checkbox" id="show-sources"> Sources</label>
+          <label><input type="checkbox" id="show-inactive" checked> Past and rejected claims</label>
+          <button id="relayout" title="Re-run the layout">Re-layout</button>
+        </div>
+      </div>
+      <div id="graph"></div>
+      <div id="graph-empty" class="empty hidden">
+        <p>Memory is empty.</p>
+        <p>Load the demo scenario, or add a statement in the Add tab.</p>
+      </div>
+    </section>
+
+    <aside class="side-pane">
+      <nav class="tabs" id="tabs">
+        <button data-tab="ask" class="active">Ask</button>
+        <button data-tab="detail">Details</button>
+        <button data-tab="conflicts">Conflicts <span id="conflict-count" class="count"></span></button>
+        <button data-tab="decisions">Decisions</button>
+        <button data-tab="add">Add</button>
+        <button data-tab="demo">Demo</button>
+      </nav>
+
+      <div class="tab-body" id="tab-ask">
+        <form id="ask-form" class="row">
+          <input id="question" type="text" autocomplete="off"
+                 placeholder="What Python version does Server A use?">
+          <button class="primary" type="submit">Ask</button>
+        </form>
+        <div class="examples" id="examples"></div>
+        <div id="ask-result"></div>
+      </div>
+
+      <div class="tab-body hidden" id="tab-detail">
+        <p class="hint">Click a claim or an entity in the graph.</p>
+      </div>
+
+      <div class="tab-body hidden" id="tab-conflicts"></div>
+
+      <div class="tab-body hidden" id="tab-decisions"></div>
+
+      <div class="tab-body hidden" id="tab-add">
+        <form id="add-form" class="stack">
+          <label>Statement
+            <textarea id="add-text" rows="3" required
+                      placeholder="Server A migrated to Python 3.12."></textarea>
+          </label>
+          <div class="row">
+            <label>Source name
+              <input id="add-source" type="text" value="me" required>
+            </label>
+            <label>Source kind
+              <select id="add-kind">
+                <option value="user_statement">user statement (0.80)</option>
+                <option value="document">document (0.75)</option>
+                <option value="log">log (0.90)</option>
+                <option value="api">api (0.90)</option>
+                <option value="agent_inference">agent inference (0.50)</option>
+                <option value="hearsay">hearsay (0.20)</option>
+              </select>
+            </label>
+          </div>
+          <div class="row">
+            <label>True since (optional)
+              <input id="add-event" type="date">
+            </label>
+            <label>Scope (optional)
+              <input id="add-context" type="text" placeholder="environment=staging">
+            </label>
+          </div>
+          <button class="primary" type="submit">Add to memory</button>
+        </form>
+        <p class="hint">Reliability defaults to the source kind and is fixed the first time a
+          source name is used.</p>
+        <div id="add-result"></div>
+      </div>
+
+      <div class="tab-body hidden" id="tab-demo">
+        <p class="hint">Load the demo scenario to see each statement and the decision it led to.</p>
+      </div>
+    </aside>
+  </main>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.30.2/cytoscape.min.js"></script>
+  <script src="/ui/app.js"></script>
+</body>
+</html>

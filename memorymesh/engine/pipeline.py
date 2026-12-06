@@ -1,0 +1,494 @@
+"""Ingestion pipeline: statement -> claims -> decision -> persisted state.
+
+Steps for each statement:
+1. EXTRACT candidate claims (Extractor).
+2. NORMALISE entity, predicate, value, context and validity window.
+3. MATCH existing believed claims for the same subject and predicate.
+4. DECIDE with the ConflictEngine (pure rules, no database access).
+5. APPLY the decision: write claims, evidence, edges, conflicts, revisions and
+   one decision_log row.
+6. PROPAGATE to dependent claims.
+
+Invariants kept here:
+- claims are never deleted;
+- every change to a claim writes a decision_log row and a claim_revisions row;
+- a statement is never silently dropped (rejected and unparsed input is logged).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import date, datetime
+
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session
+
+from memorymesh.core.models import (
+    DEFAULT_RELIABILITY, Action, Claim, ClaimEvidence, ClaimStatus, Conflict, ConflictStatus,
+    DecisionLog, EdgeType, Source, SourceKind, context_key,
+)
+from memorymesh.core.predicates import REGISTRY, PredicateRegistry, PredicateSpec, normalize_value
+from memorymesh.core.timeutil import Clock, contains, to_naive_utc
+from memorymesh.engine import confidence as conf
+from memorymesh.engine.conflict import ConflictEngine
+from memorymesh.engine.dependencies import DependencyManager
+from memorymesh.engine.store import add_edge, believed_claims, snapshot
+from memorymesh.engine.temporal import InsertionPlan
+from memorymesh.engine.types import Candidate, Decision, RuleContext
+from memorymesh.extraction.base import ConflictJudge, DependencyCondition, ExtractedClaim, Extractor
+from memorymesh.extraction.entities import EntityResolver
+from memorymesh.extraction.rule_based import RuleBasedExtractor
+
+RESOLUTIONS = ("keep_a", "keep_b", "keep_both")
+
+
+@dataclass
+class SourceInput:
+    name: str
+    kind: str = SourceKind.USER_STATEMENT.value
+    reliability: float | None = None  # default: by kind, see DEFAULT_RELIABILITY
+    ref: str | None = None
+    timestamp: datetime | date | str | None = None
+
+
+@dataclass
+class IngestResult:
+    decision: DecisionLog
+    claim: Claim | None                 # the claim created or corroborated, if any
+    follow_ups: list[DecisionLog] = field(default_factory=list)  # staleness changes it caused
+
+
+class IngestionPipeline:
+    def __init__(
+        self,
+        session: Session,
+        extractor: Extractor | None = None,
+        judge: ConflictJudge | None = None,
+        clock: Clock | None = None,
+        registry: PredicateRegistry = REGISTRY,
+        embedder=None,
+        engine: ConflictEngine | None = None,
+    ):
+        self.session = session
+        self.extractor = extractor or RuleBasedExtractor()
+        self.judge = judge
+        self.clock = clock or Clock()
+        self.registry = registry
+        self.embedder = embedder
+        self.engine = engine or ConflictEngine()
+        self.entities = EntityResolver(session, self.clock)
+        self.dependencies = DependencyManager(session, registry)
+
+    # -- sources ------------------------------------------------------------
+
+    def get_or_create_source(self, source: SourceInput | str) -> Source:
+        if isinstance(source, str):
+            source = SourceInput(name=source)
+        existing = self.session.scalars(select(Source).where(Source.name == source.name)).first()
+        if existing is not None:
+            return existing
+        reliability = source.reliability
+        if reliability is None:
+            reliability = DEFAULT_RELIABILITY.get(source.kind, 0.5)
+        created = Source(name=source.name, kind=source.kind, reliability=float(reliability),
+                         ref=source.ref, timestamp=to_naive_utc(source.timestamp))
+        self.session.add(created)
+        self.session.flush()
+        return created
+
+    # -- ingestion ----------------------------------------------------------
+
+    def ingest(
+        self,
+        text: str,
+        source: SourceInput | str,
+        *,
+        event_time: datetime | date | str | None = None,
+        valid_to: datetime | date | str | None = None,
+        recorded_at: datetime | date | str | None = None,
+        context: dict | None = None,
+        depends_on: list[DependencyCondition] | None = None,
+        commit: bool = True,
+    ) -> list[IngestResult]:
+        """Ingest one statement. Returns one result per extracted claim.
+
+        event_time: when the fact started to hold (valid time). Defaults to the
+            source timestamp, then to the record time.
+        recorded_at: when the system learned it (record time). Defaults to now;
+            settable for backfills and the demo.
+        """
+        recorded = to_naive_utc(recorded_at) or self.clock.now()
+        src = self.get_or_create_source(source)
+        event = to_naive_utc(event_time)
+        extracted = self.extractor.extract(text, event or src.timestamp or recorded)
+
+        results: list[IngestResult] = []
+        if not extracted:
+            log = DecisionLog(
+                action=Action.UNPARSED.value, rule="no_claim_extracted",
+                reason="no claim could be extracted from this statement; nothing was stored",
+                input_text=text, source_id=src.id, affected_claim_ids=[],
+                confidence_before={}, confidence_after={}, recorded_at=recorded,
+            )
+            self.session.add(log)
+            self.session.flush()
+            results.append(IngestResult(log, None))
+        for item in extracted:
+            results.append(self._ingest_claim(
+                item, src, event, to_naive_utc(valid_to), recorded, context or {},
+                depends_on or [], text))
+        if commit:
+            self.session.commit()
+        return results
+
+    def _ingest_claim(
+        self, item: ExtractedClaim, src: Source, event: datetime | None,
+        valid_to: datetime | None, recorded: datetime, context: dict,
+        depends_on: list[DependencyCondition], text: str,
+    ) -> IngestResult:
+        predicate = self.registry.canonical(item.predicate, self.embedder)
+        spec = self.registry.get(predicate)
+        entity = self.entities.resolve(item.subject, item.subject_type)
+        merged = {**(item.context or {}), **context}
+        scope = {str(k).strip().lower(): str(v).strip().lower() for k, v in merged.items()}
+        key = context_key(scope)
+        valid_from = item.valid_from or event or src.timestamp or recorded
+
+        candidate = Candidate(
+            subject_id=entity.id, subject_name=entity.canonical_name, predicate=predicate,
+            value=normalize_value(spec.value_type, item.object_value), context=scope,
+            context_key=key, valid_from=valid_from, valid_to=item.valid_to or valid_to,
+            strength=conf.evidence_strength(src.reliability, item.extraction_confidence),
+            source_name=src.name, raw_text=item.raw_text or text,
+        )
+        slot = believed_claims(self.session, entity.id, predicate, key)
+        others = [
+            c for c in believed_claims(self.session, entity.id, predicate)
+            if c.context_key != key and contains(c.valid_from, c.valid_to, valid_from)
+        ]
+        decision = self.engine.decide(RuleContext(
+            candidate=candidate, spec=spec, slot=slot, other_contexts=others,
+            entity_exists_from=entity.exists_from,
+            effective_confidence=lambda claim, at: conf.claim_effective_confidence(
+                claim, self.registry, at),
+            judge=self.judge,
+        ))
+        conditions = list(item.dependencies) + list(depends_on)
+        return self._apply(decision, candidate, item, src, spec, recorded, conditions)
+
+    # -- applying a decision --------------------------------------------------
+
+    def _apply(
+        self, decision: Decision, cand: Candidate, item: ExtractedClaim, src: Source,
+        spec: PredicateSpec, recorded: datetime, conditions: list[DependencyCondition],
+    ) -> IngestResult:
+        targets = [self.session.get(Claim, i) for i in decision.target_ids]
+        log = DecisionLog(
+            action=decision.action.value, rule=decision.rule, reason=decision.reason,
+            input_text=cand.raw_text, source_id=src.id,
+            affected_claim_ids=list(decision.target_ids),
+            confidence_before={str(t.id): t.confidence for t in targets},
+            confidence_after={}, recorded_at=recorded,
+        )
+        self.session.add(log)
+        self.session.flush()
+
+        touched: dict[int, Claim] = {t.id: t for t in targets}
+        action = decision.action
+
+        if action == Action.CORROBORATE:
+            claim = targets[0]
+            self._add_evidence(claim, src, item, cand, recorded, log)
+            if decision.extend_claim_id is not None and decision.plan is not None:
+                for claim_id, clip_to in decision.plan.clip:
+                    self._clip(self.session.get(Claim, claim_id), clip_to, claim, log, recorded)
+                claim.valid_from = cand.valid_from
+        else:
+            claim = self._new_claim(cand, item, src, spec, recorded, log)
+            touched[claim.id] = claim
+            if action == Action.REJECT:
+                claim.status = ClaimStatus.REJECTED.value
+                claim.rejection_reason = decision.reason
+                for target in targets:
+                    add_edge(self.session, EdgeType.CONTRADICTS, "claim", claim.id,
+                             "claim", target.id, log, recorded)
+            elif action == Action.COEXIST:
+                for target in targets:
+                    add_edge(self.session, EdgeType.COEXISTS_WITH, "claim", claim.id,
+                             "claim", target.id, log, recorded)
+            elif action == Action.REFINE:
+                self._apply_refine(claim, targets[0], log, recorded)
+            elif action == Action.CONTRADICT:
+                self._apply_contradict(claim, targets, log, recorded)
+            elif action in (Action.SUPERSEDE, Action.RETROACTIVE_INSERT):
+                for extra in self._apply_insertion(claim, decision.plan, log, recorded):
+                    touched[extra.id] = extra
+            if action != Action.REJECT:
+                for condition in conditions:
+                    on_entity = (self.entities.resolve(condition.entity) if condition.entity
+                                 else claim.subject)
+                    self.dependencies.add(
+                        claim, on_entity.id, self.registry.canonical(condition.predicate),
+                        condition.operator, condition.value, recorded)
+
+        # Confidence depends on evidence and on open conflicts, so refresh both sides.
+        for member in list(touched.values()):
+            for opponent in conf.open_opponents(self.session, member):
+                touched.setdefault(opponent.id, opponent)
+        for member in touched.values():
+            conf.recompute(self.session, member)
+
+        log.new_claim_id = claim.id if action != Action.CORROBORATE else None
+        log.affected_claim_ids = sorted(i for i in touched if i != log.new_claim_id)
+        log.confidence_after = {str(i): c.confidence for i, c in sorted(touched.items())}
+        for member in touched.values():
+            snapshot(self.session, member, log, recorded)
+
+        follow_ups: list[DecisionLog] = []
+        if action != Action.REJECT:
+            follow_ups += self.dependencies.evaluate_claim(claim, recorded, recorded)
+            follow_ups += self.dependencies.reevaluate_slot(
+                cand.subject_id, cand.predicate, recorded, recorded)
+        self.session.flush()
+        return IngestResult(log, claim, follow_ups)
+
+    def _new_claim(self, cand: Candidate, item: ExtractedClaim, src: Source,
+                   spec: PredicateSpec, recorded: datetime, log: DecisionLog) -> Claim:
+        claim = Claim(
+            subject_entity_id=cand.subject_id, predicate=cand.predicate,
+            object_value=cand.value, object_type=spec.value_type.value, raw_text=cand.raw_text,
+            context=cand.context, context_key=cand.context_key, valid_from=cand.valid_from,
+            valid_to=cand.valid_to, recorded_at=recorded, status=ClaimStatus.ACTIVE.value,
+            confidence=cand.strength, source_id=src.id,
+        )
+        self.session.add(claim)
+        self.session.flush()
+        add_edge(self.session, EdgeType.ABOUT, "claim", claim.id, "entity", cand.subject_id,
+                 log, recorded)
+        self._add_evidence(claim, src, item, cand, recorded, log)
+        return claim
+
+    def _add_evidence(self, claim: Claim, src: Source, item: ExtractedClaim, cand: Candidate,
+                      recorded: datetime, log: DecisionLog) -> None:
+        self.session.add(ClaimEvidence(
+            claim_id=claim.id, source_id=src.id, raw_text=cand.raw_text,
+            extraction_confidence=item.extraction_confidence, event_time=cand.valid_from,
+            recorded_at=recorded,
+        ))
+        self.session.flush()
+        self.session.refresh(claim, ["evidence"])
+        add_edge(self.session, EdgeType.SUPPORTS, "source", src.id, "claim", claim.id,
+                 log, recorded)
+
+    def _clip(self, old: Claim, clip_to: datetime, successor: Claim, log: DecisionLog,
+              recorded: datetime) -> None:
+        """Close an older claim's window because `successor` takes over at `clip_to`."""
+        old.valid_to = clip_to
+        if old.status == ClaimStatus.ACTIVE.value:
+            old.status = ClaimStatus.SUPERSEDED.value
+        old.superseded_by_id = successor.id
+        add_edge(self.session, EdgeType.SUPERSEDES, "claim", successor.id, "claim", old.id,
+                 log, recorded)
+
+    def _apply_refine(self, claim: Claim, target: Claim, log: DecisionLog,
+                      recorded: datetime) -> None:
+        claim.refines_id = target.id
+        if target.status == ClaimStatus.ACTIVE.value:
+            target.status = ClaimStatus.REFINED.value
+        if target.valid_to is not None and claim.valid_to is None:
+            # Refining a historical claim: the refinement covers the same closed period.
+            claim.valid_to = target.valid_to
+            if target.superseded_by_id is not None:
+                claim.superseded_by_id = target.superseded_by_id
+                claim.status = ClaimStatus.SUPERSEDED.value
+        add_edge(self.session, EdgeType.REFINES, "claim", claim.id, "claim", target.id,
+                 log, recorded)
+
+    def _prior_status(self, claim: Claim) -> str:
+        """Status a claim had before it became contested (to restore on resolution)."""
+        if claim.status != ClaimStatus.CONTESTED.value:
+            return claim.status
+        earlier = self.session.scalars(
+            select(Conflict).where(Conflict.claim_a_id == claim.id).order_by(Conflict.id)
+        ).first()
+        return earlier.prior_status_a if earlier else ClaimStatus.ACTIVE.value
+
+    def _apply_contradict(self, claim: Claim, targets: list[Claim], log: DecisionLog,
+                          recorded: datetime) -> None:
+        claim.status = ClaimStatus.CONTESTED.value
+        if claim.valid_to is None and targets[0].valid_to is not None:
+            claim.valid_to = targets[0].valid_to  # disputes the same closed period
+        for target in targets:
+            self.session.add(Conflict(
+                claim_a_id=target.id, claim_b_id=claim.id, status=ConflictStatus.OPEN.value,
+                prior_status_a=self._prior_status(target), detected_at=recorded,
+                decision_id=log.id,
+            ))
+            target.status = ClaimStatus.CONTESTED.value
+            add_edge(self.session, EdgeType.CONTRADICTS, "claim", claim.id, "claim", target.id,
+                     log, recorded)
+        self.session.flush()
+
+    def _apply_insertion(self, claim: Claim, plan: InsertionPlan, log: DecisionLog,
+                         recorded: datetime) -> list[Claim]:
+        """Insert `claim` into its slot's timeline. Returns other claims that changed."""
+        changed: list[Claim] = []
+        resume, resume_source, resume_successor_id = plan.resume, None, None
+        if resume is not None:
+            resume_source = self.session.get(Claim, resume.source_claim_id)
+            if resume_source.status not in (ClaimStatus.ACTIVE.value,
+                                            ClaimStatus.SUPERSEDED.value):
+                resume = None  # do not clone a contested or refined claim
+            else:
+                resume_successor_id = resume_source.superseded_by_id
+
+        for claim_id, clip_to in plan.clip:
+            old = self.session.get(Claim, claim_id)
+            self._clip(old, clip_to, claim, log, recorded)
+            changed.append(old)
+        claim.supersedes_id = plan.predecessor_id
+        claim.valid_to = plan.valid_to
+
+        if resume is not None:
+            continuation = self._resume_claim(resume_source, claim, resume.valid_from,
+                                              resume.valid_to, resume_successor_id, log, recorded)
+            claim.superseded_by_id = continuation.id
+            claim.status = ClaimStatus.SUPERSEDED.value
+            changed.append(continuation)
+        elif plan.successor_id is not None:
+            successor = self.session.get(Claim, plan.successor_id)
+            claim.superseded_by_id = successor.id
+            claim.status = ClaimStatus.SUPERSEDED.value
+            if successor.supersedes_id in (None, plan.predecessor_id):
+                successor.supersedes_id = claim.id
+            add_edge(self.session, EdgeType.SUPERSEDES, "claim", successor.id, "claim", claim.id,
+                     log, recorded)
+        self.session.flush()
+        return changed
+
+    def _resume_claim(self, original: Claim, inserted: Claim, valid_from: datetime,
+                      valid_to: datetime | None, successor_id: int | None, log: DecisionLog,
+                      recorded: datetime) -> Claim:
+        """Create the continuation of `original` after a bounded insert ends."""
+        continuation = Claim(
+            subject_entity_id=original.subject_entity_id, predicate=original.predicate,
+            object_value=original.object_value, object_type=original.object_type,
+            raw_text=original.raw_text, context=dict(original.context or {}),
+            context_key=original.context_key, valid_from=valid_from, valid_to=valid_to,
+            recorded_at=recorded,
+            status=(ClaimStatus.ACTIVE if valid_to is None else ClaimStatus.SUPERSEDED).value,
+            confidence=original.confidence, source_id=original.source_id,
+            supersedes_id=inserted.id,
+            superseded_by_id=successor_id if valid_to is not None else None,
+        )
+        self.session.add(continuation)
+        self.session.flush()
+        for evidence in original.evidence:
+            self.session.add(ClaimEvidence(
+                claim_id=continuation.id, source_id=evidence.source_id,
+                raw_text=evidence.raw_text,
+                extraction_confidence=evidence.extraction_confidence,
+                event_time=evidence.event_time, recorded_at=evidence.recorded_at,
+            ))
+            add_edge(self.session, EdgeType.SUPPORTS, "source", evidence.source_id,
+                     "claim", continuation.id, log, recorded)
+        for dependency in self.dependencies.dependencies_of(original.id):
+            self.dependencies.add(continuation, dependency.on_entity_id, dependency.on_predicate,
+                                  dependency.operator, dependency.value, recorded)
+        self.session.flush()
+        self.session.refresh(continuation, ["evidence"])
+        add_edge(self.session, EdgeType.ABOUT, "claim", continuation.id, "entity",
+                 continuation.subject_entity_id, log, recorded)
+        add_edge(self.session, EdgeType.DERIVED_FROM, "claim", continuation.id, "claim",
+                 original.id, log, recorded)
+        add_edge(self.session, EdgeType.SUPERSEDES, "claim", continuation.id, "claim",
+                 inserted.id, log, recorded)
+        if successor_id is not None and valid_to is not None:
+            successor = self.session.get(Claim, successor_id)
+            successor.supersedes_id = continuation.id
+            add_edge(self.session, EdgeType.SUPERSEDES, "claim", successor.id, "claim",
+                     continuation.id, log, recorded)
+        return continuation
+
+    # -- conflict resolution --------------------------------------------------
+
+    def resolve_conflict(self, conflict_id: int, resolution: str, note: str | None = None,
+                         commit: bool = True) -> DecisionLog:
+        """Settle an open conflict by hand.
+
+        keep_a: the existing claim wins; the incoming one is retracted.
+        keep_b: the incoming claim wins and takes the existing claim's place in
+                the timeline; the existing one is retracted.
+        keep_both: both are believed (they turned out to be compatible).
+        The losing claim is kept as a retracted record, never deleted.
+        """
+        if resolution not in RESOLUTIONS:
+            raise ValueError(f"resolution must be one of {RESOLUTIONS}")
+        conflict = self.session.get(Conflict, conflict_id)
+        if conflict is None:
+            raise LookupError(f"conflict {conflict_id} not found")
+        if conflict.status != ConflictStatus.OPEN.value:
+            raise ValueError(f"conflict {conflict_id} is already resolved")
+
+        now = self.clock.now()
+        a = self.session.get(Claim, conflict.claim_a_id)
+        b = self.session.get(Claim, conflict.claim_b_id)
+        before = {str(a.id): a.confidence, str(b.id): b.confidence}
+        conflict.status = ConflictStatus.RESOLVED.value
+        conflict.resolution, conflict.note, conflict.resolved_at = resolution, note, now
+        self.session.flush()
+
+        log = DecisionLog(
+            action=Action.RESOLVE.value, rule="manual_resolution", reason="",
+            affected_claim_ids=[a.id, b.id], confidence_before=before, confidence_after={},
+            recorded_at=now,
+        )
+        self.session.add(log)
+        self.session.flush()
+
+        def restore(claim: Claim, status: str) -> None:
+            still_contested = conf.open_opponents(self.session, claim)
+            claim.status = ClaimStatus.CONTESTED.value if still_contested else status
+
+        def retract(claim: Claim) -> None:
+            claim.status = ClaimStatus.RETRACTED.value
+            claim.retracted_at = now
+
+        if resolution == "keep_a":
+            retract(b)
+            restore(a, conflict.prior_status_a)
+            outcome = f"kept claim #{a.id} ('{a.object_value}'), retracted #{b.id}"
+        elif resolution == "keep_b":
+            b.valid_to, b.supersedes_id = a.valid_to, a.supersedes_id
+            b.superseded_by_id = a.superseded_by_id
+            for neighbour in self.session.scalars(select(Claim).where(
+                    or_(Claim.supersedes_id == a.id, Claim.superseded_by_id == a.id))):
+                if neighbour.id == b.id:
+                    continue
+                if neighbour.supersedes_id == a.id:
+                    neighbour.supersedes_id = b.id
+                if neighbour.superseded_by_id == a.id:
+                    neighbour.superseded_by_id = b.id
+            retract(a)
+            restore(b, conflict.prior_status_a)
+            outcome = f"kept claim #{b.id} ('{b.object_value}'), retracted #{a.id}"
+        else:
+            restore(a, conflict.prior_status_a)
+            restore(b, ClaimStatus.ACTIVE.value)
+            add_edge(self.session, EdgeType.COEXISTS_WITH, "claim", b.id, "claim", a.id, log, now)
+            outcome = f"kept both claims #{a.id} and #{b.id}"
+
+        log.reason = f"conflict #{conflict.id} resolved by hand: {outcome}" + (
+            f" ({note})" if note else "")
+        touched = {a.id: a, b.id: b}
+        for member in (a, b):
+            for opponent in conf.open_opponents(self.session, member):
+                touched.setdefault(opponent.id, opponent)
+        for member in touched.values():
+            conf.recompute(self.session, member)
+            snapshot(self.session, member, log, now)
+        log.confidence_after = {str(i): c.confidence for i, c in sorted(touched.items())}
+        self.dependencies.reevaluate_slot(a.subject_entity_id, a.predicate, now, now)
+        if commit:
+            self.session.commit()
+        return log
