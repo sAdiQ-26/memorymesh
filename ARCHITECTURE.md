@@ -125,6 +125,18 @@ Thresholds for rule 7 (`rules.py`):
   claim's effective confidence, reject.
 - `MIN_CREDIBLE_STRENGTH = 0.3`: a statement weaker than 0.3 (and weaker than the claim it
   contradicts) can never overturn anything. It can still add new facts.
+- **Pooled support.** Rule 7 judges `candidate.credibility`: the statement's own strength,
+  or, if earlier statements of the same value were not believed on their own, the noisy-OR
+  of all their independent sources together with this one (Decision 37). Three hearsay
+  sources at 0.19 each pool to 0.47, enough to contest a claim at 0.81.
+
+**Opt-in automatic resolution** (`resolve_dominant_evidence` in `rules.py`, enabled with
+`IngestionPipeline(auto_resolve=True)` or `MEMORYMESH_AUTO_RESOLVE=1`). After each
+ingestion, an open conflict in the same slot is settled when one side's un-penalised
+support leads the other's by at least `DOMINANCE_MARGIN = 0.15`. It is logged as a RESOLVE
+decision with that rule name and goes through the same code as a manual resolution (the
+loser is retracted, never deleted). It is not in the `RULES` list because it settles an
+existing conflict instead of classifying a statement.
 
 "Same period" for rule 8 means: the predicate is not time-varying, or both claims have the
 same `valid_from`.
@@ -216,6 +228,10 @@ claim with a condition on that slot against the slot's current value:
 - condition true again → flag cleared, a CLEAR_STALE decision
 - claims that depend on a claim that just changed are re-checked in turn (transitively)
 
+Every ingestion first runs `recheck_all` at its record time, and `POST /dependencies/recheck`
+runs it at the API clock's now. That catches a change recorded before its date (an upgrade
+announced for next month): dependents are flagged once the date has arrived.
+
 Versions are compared at the precision of the required value: 3.11.4 satisfies `<= 3.11`.
 
 ## 7. Retrieval
@@ -296,11 +312,10 @@ behaviour correct.
     at a later time on a time-varying predicate is a change, not a contradiction.
 18. **REFINE only when nothing else in the slot conflicts.**
 19. **A CONTRADICT claim inherits a closed window** from the claim it contradicts.
-20. **Conflicts are never resolved automatically**, even when later evidence heavily
-    favours one side: more sources raise that side's confidence, but the conflict stays
-    open until someone resolves it. **A rejected claim is never revived**: if a credible
-    source later states the same value, that statement is judged on its own as a new
-    claim. See `HANDOFF.md`.
+20. **Conflicts are not resolved automatically by default**: more sources raise that side's
+    confidence, but the conflict stays open until someone resolves it, unless the opt-in
+    policy is on (Decision 38). **A rejected claim is never revived**: its status stays
+    `rejected`. Its support can be pooled into a new claim (Decision 37).
 21. **The losing side of a resolved conflict is `retracted`**, with `retracted_at`, and
     kept.
 22. **Unknown predicates are multi-valued and not time-varying**: they can never overwrite.
@@ -308,7 +323,8 @@ behaviour correct.
     model without the model deciding conflicts.
 24. **No default LLM model id.** It must be set in the environment.
 25. **Dependency checks use the record time of the triggering decision.** A change dated
-    in the future is evaluated when it is recorded, not when it takes effect.
+    in the future is also re-checked by the next ingestion or `POST /dependencies/recheck`
+    after its date (Decision 39). Staleness is still not computed per historical window.
 26. **Registry names**: `uses_postgres_version` (not a generic database version);
     `uses_node_version` and `born_in` added.
 27. **Extra `Action` values** for the audit log: UNPARSED, MARK_STALE, CLEAR_STALE, RESOLVE.
@@ -336,3 +352,25 @@ behaviour correct.
     score is at least 0.72. Measured on the hashing embedder, "uses_go_version" scores 0.766
     against `uses_node_version`, higher than the weakest true variant (0.741), so the score
     alone cannot separate them. `tests/test_predicate_matching.py` pins these numbers.
+37. **Weak support accumulates through pooling, not revival.** When a statement arrives,
+    the pipeline gathers stored claims with the same value, scope and covering window that
+    were rejected by `reject_low_credibility` or retracted by the automatic policy, and
+    have not been pooled before. Rule 7 judges the noisy-OR of their sources and the new
+    one (each source once). If that passes, the new claim gets copies of their evidence
+    and `DERIVED_FROM` edges to them; they keep their own status. Claims retracted by a
+    person are never pooled: a human decision is final. Pooling requires the window of the
+    earlier claim to contain the new start; statements of the same value with later
+    starts are not pooled backwards.
+38. **Automatic resolution is opt-in and uses a fixed margin.** A lead of 0.15 in
+    un-penalised support settles a conflict: three independent sources against one
+    usually do, two against one usually do not. Off by default because the margin is
+    hand-picked. Policy-retracted claims can be pooled again (Decision 37), which is what
+    makes the end state independent of arrival order (tested over every permutation of
+    four and five statements). If a side of a conflict is already retracted, the policy
+    settles that conflict for the other side.
+39. **Future-dated changes are re-checked on the next write.** Every ingestion re-checks
+    all dependencies at its record time before it starts; no background scheduler.
+40. **One writer at a time.** The API holds a process-wide lock from the first read of a
+    slot to the commit, for ingestion, resolution, entity upserts, recheck and the demo.
+    Without it, concurrent requests for a new entity both tried to create it. This does
+    not cover several worker processes; run one.

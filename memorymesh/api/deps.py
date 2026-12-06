@@ -24,7 +24,13 @@ def get_session(request: Request) -> Iterator[Session]:
 def get_pipeline(request: Request, session: Session = Depends(get_session)) -> IngestionPipeline:
     state = request.app.state
     return IngestionPipeline(session, extractor=state.extractor, judge=state.judge,
-                             clock=state.clock, embedder=state.embedder)
+                             clock=state.clock, embedder=state.embedder,
+                             auto_resolve=getattr(state, "auto_resolve", False))
+
+
+def get_write_lock(request: Request):
+    """The process-wide lock that every write path holds until it has committed."""
+    return request.app.state.write_lock
 
 
 def get_query(request: Request, session: Session = Depends(get_session)) -> QueryService:

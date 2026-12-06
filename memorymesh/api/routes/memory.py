@@ -7,11 +7,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from memorymesh.api import serializers
-from memorymesh.api.deps import get_pipeline, get_query, get_session, parse_context, parse_time
+from memorymesh.api.deps import (
+    get_pipeline, get_query, get_session, get_write_lock, parse_context, parse_time,
+)
 from memorymesh.core.models import Claim, Entity
 from memorymesh.core.schemas import (
-    BatchIngestRequest, ClaimDetail, EntityIn, EntityOut, IngestRequest, IngestResponse,
-    QueryResponse, TimelineResponse,
+    BatchIngestRequest, ClaimDetail, DecisionOut, EntityIn, EntityOut, IngestRequest,
+    IngestResponse, QueryResponse, TimelineResponse,
 )
 from memorymesh.engine.pipeline import IngestionPipeline, SourceInput
 from memorymesh.extraction.base import DependencyCondition
@@ -31,27 +33,50 @@ def _ingest(pipeline: IngestionPipeline, item: IngestRequest):
         recorded_at=item.recorded_at, context=item.context, depends_on=conditions, commit=False)
 
 
-def _ingest_all(pipeline: IngestionPipeline, items: list[IngestRequest]) -> IngestResponse:
-    """Ingest in order inside one transaction: either every item is stored or none."""
-    try:
-        results = [result for item in items for result in _ingest(pipeline, item)]
-        pipeline.session.commit()
-    except ValueError as error:
-        pipeline.session.rollback()
-        raise HTTPException(422, str(error))
+def _ingest_all(pipeline: IngestionPipeline, items: list[IngestRequest],
+                lock) -> IngestResponse:
+    """Ingest in order inside one transaction: either every item is stored or none.
+
+    The write lock is held from the first read of the slot until the commit.
+    """
+    with lock:
+        try:
+            results = [result for item in items for result in _ingest(pipeline, item)]
+            pipeline.session.commit()
+        except ValueError as error:
+            pipeline.session.rollback()
+            raise HTTPException(422, str(error))
+        except Exception:
+            pipeline.session.rollback()
+            raise
     return IngestResponse(results=[serializers.ingest_result_out(r) for r in results])
 
 
 @router.post("/ingest", response_model=IngestResponse)
-def ingest(body: IngestRequest, pipeline: IngestionPipeline = Depends(get_pipeline)):
+def ingest(body: IngestRequest, pipeline: IngestionPipeline = Depends(get_pipeline),
+           lock=Depends(get_write_lock)):
     """Ingest one statement. Returns the decision taken for each claim found in it."""
-    return _ingest_all(pipeline, [body])
+    return _ingest_all(pipeline, [body], lock)
 
 
 @router.post("/ingest/batch", response_model=IngestResponse)
-def ingest_batch(body: BatchIngestRequest, pipeline: IngestionPipeline = Depends(get_pipeline)):
+def ingest_batch(body: BatchIngestRequest, pipeline: IngestionPipeline = Depends(get_pipeline),
+                 lock=Depends(get_write_lock)):
     """Ingest several statements in the order given, as one transaction."""
-    return _ingest_all(pipeline, body.items)
+    return _ingest_all(pipeline, body.items, lock)
+
+
+@router.post("/dependencies/recheck", response_model=list[DecisionOut])
+def recheck_dependencies(pipeline: IngestionPipeline = Depends(get_pipeline),
+                         lock=Depends(get_write_lock)):
+    """Re-check every dependency against the values valid now.
+
+    Needed only for changes dated in the future when they were recorded; every
+    ingestion also runs this check first. Returns the staleness changes made.
+    """
+    with lock:
+        logs = pipeline.recheck_dependencies()
+    return [serializers.decision_out(log) for log in logs]
 
 
 @router.get("/query", response_model=QueryResponse)
@@ -98,10 +123,12 @@ def list_entities(session: Session = Depends(get_session)):
 
 
 @router.post("/entities", response_model=EntityOut)
-def upsert_entity(body: EntityIn, pipeline: IngestionPipeline = Depends(get_pipeline)):
+def upsert_entity(body: EntityIn, pipeline: IngestionPipeline = Depends(get_pipeline),
+                  lock=Depends(get_write_lock)):
     """Declare an entity up front: its aliases and the date it came into existence."""
-    entity = pipeline.entities.upsert(body.name, body.type, body.aliases, body.exists_from)
-    pipeline.session.commit()
+    with lock:
+        entity = pipeline.entities.upsert(body.name, body.type, body.aliases, body.exists_from)
+        pipeline.session.commit()
     return entity
 
 

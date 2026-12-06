@@ -25,13 +25,16 @@ from sqlalchemy.orm import Session
 
 from memorymesh.core.models import (
     DEFAULT_RELIABILITY, Action, Claim, ClaimEvidence, ClaimStatus, Conflict, ConflictStatus,
-    DecisionLog, EdgeType, Source, SourceKind, context_key,
+    DecisionLog, Edge, EdgeType, Source, SourceKind, context_key,
 )
-from memorymesh.core.predicates import REGISTRY, PredicateRegistry, PredicateSpec, normalize_value
+from memorymesh.core.predicates import (
+    REGISTRY, PredicateRegistry, PredicateSpec, ValueRelation, normalize_value, value_relation,
+)
 from memorymesh.core.timeutil import Clock, contains, to_naive_utc
 from memorymesh.engine import confidence as conf
 from memorymesh.engine.conflict import ConflictEngine
 from memorymesh.engine.dependencies import DependencyManager
+from memorymesh.engine.rules import resolve_dominant_evidence
 from memorymesh.engine.store import add_edge, believed_claims, snapshot
 from memorymesh.engine.temporal import InsertionPlan
 from memorymesh.engine.types import Candidate, Decision, RuleContext
@@ -40,6 +43,7 @@ from memorymesh.extraction.entities import EntityResolver
 from memorymesh.extraction.rule_based import RuleBasedExtractor
 
 RESOLUTIONS = ("keep_a", "keep_b", "keep_both")
+AUTO_RESOLUTION_RULE = "resolve_dominant_evidence"
 
 
 @dataclass
@@ -68,8 +72,11 @@ class IngestionPipeline:
         registry: PredicateRegistry = REGISTRY,
         embedder=None,
         engine: ConflictEngine | None = None,
+        auto_resolve: bool = False,
     ):
+        """auto_resolve: opt in to the resolve_dominant_evidence policy (see rules.py)."""
         self.session = session
+        self.auto_resolve = auto_resolve
         self.extractor = extractor or RuleBasedExtractor()
         self.judge = judge
         self.clock = clock or Clock()
@@ -118,6 +125,8 @@ class IngestionPipeline:
             settable for backfills and the demo.
         """
         recorded = to_naive_utc(recorded_at) or self.clock.now()
+        # Changes dated after they were recorded take effect now, if their date has come.
+        due = self.dependencies.recheck_all(recorded, recorded)
         src = self.get_or_create_source(source)
         event = to_naive_utc(event_time)
         extracted = self.extractor.extract(text, event or src.timestamp or recorded)
@@ -137,9 +146,20 @@ class IngestionPipeline:
             results.append(self._ingest_claim(
                 item, src, event, to_naive_utc(valid_to), recorded, context or {},
                 depends_on or [], text))
+        if due and results:
+            results[0].follow_ups[:0] = due
         if commit:
             self.session.commit()
         return results
+
+    def recheck_dependencies(self, at: datetime | None = None,
+                             commit: bool = True) -> list[DecisionLog]:
+        """Re-check all dependencies at `at` (default: now). See DependencyManager.recheck_all."""
+        at = to_naive_utc(at) or self.clock.now()
+        logs = self.dependencies.recheck_all(at, at)
+        if commit:
+            self.session.commit()
+        return logs
 
     def _ingest_claim(
         self, item: ExtractedClaim, src: Source, event: datetime | None,
@@ -161,6 +181,8 @@ class IngestionPipeline:
             strength=conf.evidence_strength(src.reliability, item.extraction_confidence),
             source_name=src.name, raw_text=item.raw_text or text,
         )
+        candidate.pooled_claim_ids, candidate.pooled_strength = self._pooled_support(
+            candidate, spec, src)
         slot = believed_claims(self.session, entity.id, predicate, key)
         others = [
             c for c in believed_claims(self.session, entity.id, predicate)
@@ -174,7 +196,98 @@ class IngestionPipeline:
             judge=self.judge,
         ))
         conditions = list(item.dependencies) + list(depends_on)
-        return self._apply(decision, candidate, item, src, spec, recorded, conditions)
+        result = self._apply(decision, candidate, item, src, spec, recorded, conditions)
+        if self.auto_resolve and decision.action != Action.REJECT:
+            result.follow_ups += self._auto_resolve(entity.id, predicate, recorded)
+        return result
+
+    def _pooled_support(self, cand: Candidate, spec: PredicateSpec,
+                        src: Source) -> tuple[list[int], float | None]:
+        """Earlier weak statements of the same value, pooled with this one (noisy-OR).
+
+        A stored claim takes part if it has the same value and scope, its window
+        contains the new start (any window for a timeless predicate), it has not
+        been pooled into another claim yet, and it was either rejected by
+        reject_low_credibility or retracted by the automatic resolution policy.
+        A claim retracted by hand never takes part. Each source counts once.
+        """
+        losers = self.session.scalars(select(Claim).where(
+            Claim.subject_entity_id == cand.subject_id, Claim.predicate == cand.predicate,
+            Claim.context_key == cand.context_key,
+            Claim.status.in_((ClaimStatus.REJECTED.value, ClaimStatus.RETRACTED.value)),
+        ).order_by(Claim.id)).all()
+        pool = [
+            c for c in losers
+            if value_relation(spec.value_type, cand.value, c.object_value) == ValueRelation.SAME
+            and (not spec.time_varying or contains(c.valid_from, c.valid_to, cand.valid_from))
+            and self._poolable(c)
+        ]
+        if not pool:
+            return [], None
+        best = {src.id: cand.strength}
+        for claim in pool:
+            for source_id, strength in conf.independent_strengths(claim.evidence).items():
+                best[source_id] = max(best.get(source_id, 0.0), strength)
+        return [c.id for c in pool], round(conf.noisy_or(list(best.values())), 6)
+
+    def _poolable(self, claim: Claim) -> bool:
+        already_pooled = self.session.scalars(select(Edge.id).where(
+            Edge.type == EdgeType.DERIVED_FROM.value, Edge.dst_kind == "claim",
+            Edge.dst_id == claim.id)).first()
+        if already_pooled is not None:
+            return False
+        if claim.status == ClaimStatus.REJECTED.value:
+            rule = self.session.scalars(select(DecisionLog.rule).where(
+                DecisionLog.new_claim_id == claim.id)).first()
+            return rule == "reject_low_credibility"
+        resolutions = self.session.scalars(select(DecisionLog).where(
+            DecisionLog.action == Action.RESOLVE.value).order_by(DecisionLog.id.desc())).all()
+        last = next((log for log in resolutions if claim.id in (log.affected_claim_ids or [])),
+                    None)
+        return last is not None and last.rule == AUTO_RESOLUTION_RULE
+
+    def _absorb_pooled(self, claim: Claim, pooled_ids: list[int], log: DecisionLog,
+                       recorded: datetime) -> None:
+        """Copy the evidence of pooled claims onto `claim`; the pooled claims stay unchanged."""
+        for pooled_id in pooled_ids:
+            pooled = self.session.get(Claim, pooled_id)
+            for evidence in pooled.evidence:
+                self.session.add(ClaimEvidence(
+                    claim_id=claim.id, source_id=evidence.source_id, raw_text=evidence.raw_text,
+                    extraction_confidence=evidence.extraction_confidence,
+                    event_time=evidence.event_time, recorded_at=evidence.recorded_at,
+                ))
+                add_edge(self.session, EdgeType.SUPPORTS, "source", evidence.source_id,
+                         "claim", claim.id, log, recorded)
+            add_edge(self.session, EdgeType.DERIVED_FROM, "claim", claim.id, "claim", pooled_id,
+                     log, recorded)
+        self.session.flush()
+        self.session.refresh(claim, ["evidence"])
+
+    def _auto_resolve(self, subject_id: int, predicate: str, at: datetime) -> list[DecisionLog]:
+        """Apply resolve_dominant_evidence to the open conflicts of one subject and predicate."""
+        logs: list[DecisionLog] = []
+        conflicts = self.session.scalars(select(Conflict).where(
+            Conflict.status == ConflictStatus.OPEN.value).order_by(Conflict.id)).all()
+        for conflict in conflicts:
+            a = self.session.get(Claim, conflict.claim_a_id)
+            b = self.session.get(Claim, conflict.claim_b_id)
+            if (a.subject_entity_id, a.predicate) != (subject_id, predicate):
+                continue
+            retracted = ClaimStatus.RETRACTED.value
+            support_a, support_b = conf.support(a), conf.support(b)
+            if a.status == retracted or b.status == retracted:
+                choice = "keep_b" if a.status == retracted else "keep_a"
+                why = "the other side was already retracted"
+            else:
+                choice = resolve_dominant_evidence(support_a, support_b)
+                why = (f"support {support_a:.2f} for #{a.id} against {support_b:.2f} for "
+                       f"#{b.id}; a lead of at least the dominance margin")
+            if choice is not None:
+                logs.append(self.resolve_conflict(
+                    conflict.id, choice, commit=False, rule=AUTO_RESOLUTION_RULE, at=at,
+                    explanation=why))
+        return logs
 
     # -- applying a decision --------------------------------------------------
 
@@ -206,6 +319,13 @@ class IngestionPipeline:
         else:
             claim = self._new_claim(cand, item, src, spec, recorded, log)
             touched[claim.id] = claim
+            if action != Action.REJECT and cand.pooled_claim_ids:
+                self._absorb_pooled(claim, cand.pooled_claim_ids, log, recorded)
+                log.reason += (
+                    f"; re-opened with the support of earlier claim(s) "
+                    f"{', '.join(f'#{i}' for i in cand.pooled_claim_ids)} "
+                    f"(not believed on their own; pooled strength {cand.pooled_strength:.2f}; "
+                    "they stay as they were)")
             if action == Action.REJECT:
                 claim.status = ClaimStatus.REJECTED.value
                 claim.rejection_reason = decision.reason
@@ -413,8 +533,10 @@ class IngestionPipeline:
     # -- conflict resolution --------------------------------------------------
 
     def resolve_conflict(self, conflict_id: int, resolution: str, note: str | None = None,
-                         commit: bool = True) -> DecisionLog:
-        """Settle an open conflict by hand.
+                         commit: bool = True, *, rule: str = "manual_resolution",
+                         at: datetime | None = None,
+                         explanation: str | None = None) -> DecisionLog:
+        """Settle an open conflict by hand (or, with `rule` and `explanation`, by policy).
 
         keep_a: the existing claim wins; the incoming one is retracted.
         keep_b: the incoming claim wins and takes the existing claim's place in
@@ -430,7 +552,7 @@ class IngestionPipeline:
         if conflict.status != ConflictStatus.OPEN.value:
             raise ValueError(f"conflict {conflict_id} is already resolved")
 
-        now = self.clock.now()
+        now = at or self.clock.now()
         a = self.session.get(Claim, conflict.claim_a_id)
         b = self.session.get(Claim, conflict.claim_b_id)
         before = {str(a.id): a.confidence, str(b.id): b.confidence}
@@ -439,7 +561,7 @@ class IngestionPipeline:
         self.session.flush()
 
         log = DecisionLog(
-            action=Action.RESOLVE.value, rule="manual_resolution", reason="",
+            action=Action.RESOLVE.value, rule=rule, reason="",
             affected_claim_ids=[a.id, b.id], confidence_before=before, confidence_after={},
             recorded_at=now,
         )
@@ -478,7 +600,8 @@ class IngestionPipeline:
             add_edge(self.session, EdgeType.COEXISTS_WITH, "claim", b.id, "claim", a.id, log, now)
             outcome = f"kept both claims #{a.id} and #{b.id}"
 
-        log.reason = f"conflict #{conflict.id} resolved by hand: {outcome}" + (
+        how = f"automatically ({explanation})" if explanation else "by hand"
+        log.reason = f"conflict #{conflict.id} resolved {how}: {outcome}" + (
             f" ({note})" if note else "")
         touched = {a.id: a, b.id: b}
         for member in (a, b):

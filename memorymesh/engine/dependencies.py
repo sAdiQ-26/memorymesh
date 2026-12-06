@@ -143,6 +143,22 @@ class DependencyManager:
         return [log] + self.reevaluate_slot(
             claim.subject_entity_id, claim.predicate, at, recorded_at, seen)
 
+    def recheck_all(self, at: datetime, recorded_at: datetime) -> list[DecisionLog]:
+        """Re-check every claim that has a dependency, against the values valid at `at`.
+
+        Catches changes that were recorded earlier but take effect later (an upgrade
+        announced for next month): once their date has arrived, dependents are
+        flagged. Writes nothing when no flag changes.
+        """
+        claim_ids = self.session.scalars(
+            select(Dependency.claim_id).distinct().order_by(Dependency.claim_id)).all()
+        logs: list[DecisionLog] = []
+        for claim_id in claim_ids:
+            # A fresh `seen` per claim, so a base flagged later in this pass still
+            # propagates to dependents checked earlier.
+            logs.extend(self.evaluate_claim(self.session.get(Claim, claim_id), at, recorded_at))
+        return logs
+
     def reevaluate_slot(
         self, entity_id: int, predicate: str, at: datetime, recorded_at: datetime,
         _seen: set[int] | None = None,

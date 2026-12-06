@@ -9,12 +9,12 @@ import pytest
 from sqlalchemy import select
 
 from memorymesh.core.models import (
-    Action, Claim, ClaimRevision, Conflict, DecisionLog, Edge, EdgeType,
+    BELIEVED, Action, Claim, ClaimRevision, Conflict, DecisionLog, Edge, EdgeType,
 )
 from memorymesh.core.predicates import REGISTRY
 from memorymesh.engine.conflict import ConflictEngine
-from memorymesh.engine.pipeline import IngestionPipeline
-from memorymesh.engine.rules import RULES
+from memorymesh.engine.pipeline import IngestionPipeline, SourceInput
+from memorymesh.engine.rules import RULES, resolve_dominant_evidence
 from memorymesh.engine.types import Candidate, RuleContext
 from memorymesh.extraction.base import Verdict
 from tests.conftest import SOURCES
@@ -461,3 +461,133 @@ def test_resolve_rejects_bad_input(contested, pipeline):
     pipeline.resolve_conflict(conflict.id, "keep_a")
     with pytest.raises(ValueError):
         pipeline.resolve_conflict(conflict.id, "keep_a")
+
+
+# --- accumulated weak support (rejected claims pool) --------------------------------
+
+RUMORS = [SourceInput(f"rumor {i}", "hearsay", 0.2) for i in (1, 2, 3)]  # 0.19 each
+FEB = "2025-02-01"
+BERLIN = "Alice's office is in Berlin"
+MUNICH = "Alice's office is in Munich"
+
+
+def believed_offices(session):
+    claims = session.scalars(select(Claim).where(
+        Claim.predicate == "office_location", Claim.status.in_(BELIEVED))).all()
+    return sorted((c.object_value, c.status, round(c.confidence, 3)) for c in claims)
+
+
+def say(pipeline, text, source, recorded=FEB):
+    return pipeline.ingest(text, source, event_time=FEB, recorded_at=recorded)[0]
+
+
+def test_weak_statements_pool_until_they_can_contest(pipeline, session):
+    say(pipeline, BERLIN, SOURCES["hr"])                       # 0.8075, established
+    first = say(pipeline, MUNICH, RUMORS[0])
+    second = say(pipeline, MUNICH, RUMORS[1])
+    assert first.decision.action == second.decision.action == "REJECT"
+    # 1 - 0.81^2 = 0.34 is still under half of 0.8075.
+    assert f"pooled with earlier claim(s) not believed alone: #{first.claim.id}" \
+        in second.decision.reason
+
+    third = say(pipeline, MUNICH, RUMORS[2])                   # 1 - 0.81^3 = 0.469
+    assert third.decision.action == "CONTRADICT"
+    assert "re-opened" in third.decision.reason
+    reopened = third.claim
+    assert {e.source.name for e in reopened.evidence} == {"rumor 1", "rumor 2", "rumor 3"}
+    assert reopened.confidence == pytest.approx(0.468559 * (1 - 0.5 * 0.8075), abs=1e-6)
+    derived = edges(session, EdgeType.DERIVED_FROM)
+    assert {("claim", reopened.id, "claim", first.claim.id),
+            ("claim", reopened.id, "claim", second.claim.id)} <= derived
+    # The earlier rejections are kept unchanged: nothing is deleted or revived.
+    assert (first.claim.status, second.claim.status) == ("rejected", "rejected")
+    assert believed_offices(session) == [("Berlin", "contested", 0.618),
+                                         ("Munich", "contested", 0.279)]
+
+
+@pytest.mark.parametrize("order", list(permutations(range(4))))
+def test_pooled_support_does_not_depend_on_arrival_order(order, pipeline, session):
+    statements = [(BERLIN, SOURCES["hr"])] + [(MUNICH, rumor) for rumor in RUMORS]
+    for step, index in enumerate(order):
+        text, source = statements[index]
+        say(pipeline, text, source, recorded=f"2025-07-0{step + 1}")
+    assert believed_offices(session) == [("Berlin", "contested", 0.618),
+                                         ("Munich", "contested", 0.279)]
+
+
+def test_claims_retracted_by_hand_are_never_pooled(pipeline, session):
+    say(pipeline, BERLIN, SOURCES["hr"])
+    say(pipeline, MUNICH, SOURCES["directory"])
+    conflict = session.scalars(select(Conflict)).one()
+    pipeline.resolve_conflict(conflict.id, "keep_a")           # Munich retracted by a person
+    rumor = say(pipeline, MUNICH, RUMORS[0])
+    assert rumor.decision.action == "REJECT"
+    assert "pooled" not in rumor.decision.reason
+
+
+def test_a_pooled_claim_is_not_pooled_twice(pipeline, session):
+    say(pipeline, BERLIN, SOURCES["hr"])
+    rejected = [say(pipeline, MUNICH, rumor).claim for rumor in RUMORS[:2]]
+    reopened = say(pipeline, MUNICH, RUMORS[2]).claim
+    conflict = session.scalars(select(Conflict)).one()
+    pipeline.resolve_conflict(conflict.id, "keep_a")           # the re-opened claim loses
+    again = say(pipeline, MUNICH, SourceInput("rumor 4", "hearsay", 0.2))
+    assert again.decision.action == "REJECT"
+    assert all(f"#{c.id}" not in again.decision.reason for c in rejected + [reopened])
+
+
+# --- opt-in automatic resolution ------------------------------------------------------
+
+def test_resolve_dominant_evidence_policy():
+    assert resolve_dominant_evidence(0.99, 0.80) == "keep_a"
+    assert resolve_dominant_evidence(0.80, 0.97) == "keep_b"
+    assert resolve_dominant_evidence(0.95, 0.81) is None       # lead 0.14 < 0.15
+    assert resolve_dominant_evidence(0.81, 0.81) is None
+
+
+@pytest.fixture()
+def auto_pipeline(session, clock):
+    return IngestionPipeline(session, clock=clock, auto_resolve=True)
+
+
+MUNICH_X3 = [(MUNICH, SOURCES["directory"]), (MUNICH, SOURCES["wiki"]), (MUNICH, SOURCES["log"])]
+
+
+def test_conflicts_stay_open_unless_auto_resolution_is_enabled(pipeline, session):
+    for text, source in [(BERLIN, SOURCES["hr"])] + MUNICH_X3:
+        say(pipeline, text, source)
+    assert [s for _, s, _ in believed_offices(session)] == ["contested", "contested"]
+
+
+def test_auto_resolution_retracts_the_dominated_side(auto_pipeline, session):
+    say(auto_pipeline, BERLIN, SOURCES["hr"])
+    results = [say(auto_pipeline, text, source) for text, source in MUNICH_X3]
+    resolution = [f for r in results for f in r.follow_ups if f.action == "RESOLVE"]
+    assert len(resolution) == 1 and resolution[0].rule == "resolve_dominant_evidence"
+    assert "resolved automatically" in resolution[0].reason
+    berlin = session.scalars(select(Claim).where(Claim.object_value == "Berlin")).one()
+    assert berlin.status == "retracted" and berlin.retracted_at == datetime(2025, 2, 1)
+    assert believed_offices(session) == [("Munich", "active", 0.993)]
+
+
+@pytest.mark.parametrize("order", list(permutations(range(4))))
+def test_auto_resolution_does_not_depend_on_arrival_order(order, auto_pipeline, session):
+    statements = [(BERLIN, SOURCES["hr"])] + MUNICH_X3
+    for step, index in enumerate(order):
+        text, source = statements[index]
+        say(auto_pipeline, text, source, recorded=f"2025-07-0{step + 1}")
+    assert believed_offices(session) == [("Munich", "active", 0.993)]
+
+
+@pytest.mark.parametrize("order", list(permutations(range(5))))
+def test_auto_retracted_side_can_come_back_in_any_order(order, auto_pipeline, session):
+    """Berlin may lose early, then regain enough support: the end state is the same."""
+    statements = [(BERLIN, SOURCES["hr"]), (BERLIN, SOURCES["wiki"]),
+                  (MUNICH, SOURCES["directory"]), (MUNICH, SOURCES["log"]),
+                  (MUNICH, SOURCES["monitor"])]
+    for step, index in enumerate(order):
+        text, source = statements[index]
+        say(auto_pipeline, text, source, recorded=f"2025-07-{step + 1:02d}")
+    # Berlin 1-(0.1925)(0.24) = 0.954 against Munich 0.995: lead 0.04, stays contested.
+    assert believed_offices(session) == [("Berlin", "contested", 0.479),
+                                         ("Munich", "contested", 0.52)]

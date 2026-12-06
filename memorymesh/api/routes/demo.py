@@ -15,8 +15,9 @@ router = APIRouter(prefix="/demo", tags=["demo"])
 def reset(request: Request) -> dict:
     """Delete everything and go back to the real clock."""
     state = request.app.state
-    reset_db(state.engine)
-    state.clock = Clock()
+    with state.write_lock:
+        reset_db(state.engine)
+        state.clock = Clock()
     return {"status": "reset"}
 
 
@@ -30,8 +31,9 @@ def run(request: Request) -> dict:
     """
     state = request.app.state
     scenario = load_scenario()
-    reset_db(state.engine)
-    with state.session_factory() as session:
-        report = run_scenario(session, scenario)
-    state.clock = FixedClock(scenario["now"])
+    with state.write_lock:
+        reset_db(state.engine)
+        with state.session_factory() as session:
+            report = run_scenario(session, scenario)
+        state.clock = FixedClock(scenario["now"])
     return report.to_dict()

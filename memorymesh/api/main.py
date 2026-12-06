@@ -9,6 +9,8 @@ create a database file.
 
 from __future__ import annotations
 
+import os
+import threading
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -41,6 +43,12 @@ def create_app(db_url: str | None = None, clock: Clock | None = None) -> FastAPI
     app.state.extractor = build_extractor()
     app.state.judge = build_judge()
     app.state.embedder = build_embedder()
+    # One writer at a time: ingestion and conflict resolution read a slot, decide and
+    # write, so two concurrent requests could otherwise interleave (see ARCHITECTURE.md).
+    # This serialises writers within one process; run a single worker process.
+    app.state.write_lock = threading.Lock()
+    app.state.auto_resolve = os.environ.get("MEMORYMESH_AUTO_RESOLVE", "").lower() in (
+        "1", "true", "yes", "on")
 
     for module in (memory, conflicts, graph, demo):
         app.include_router(module.router)

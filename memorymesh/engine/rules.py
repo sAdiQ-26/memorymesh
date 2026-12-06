@@ -106,18 +106,23 @@ def reject_low_credibility(ctx: RuleContext) -> Decision | None:
                     key=lambda t: (ctx.effective_confidence(t, c.valid_from), t.id))
     effective = ctx.effective_confidence(strongest, c.valid_from)
     ids = [t.id for t in ctx.conflicting_targets]
-    if strongest.confidence >= ESTABLISHED_CONFIDENCE and c.strength < REJECT_RATIO * effective:
+    strength = c.credibility
+    described = f"strength {strength:.2f}"
+    if c.pooled_claim_ids:
+        described += (f", pooled with earlier claim(s) not believed alone: "
+                      f"{', '.join(f'#{i}' for i in c.pooled_claim_ids)}")
+    if strongest.confidence >= ESTABLISHED_CONFIDENCE and strength < REJECT_RATIO * effective:
         return Decision(
             Action.REJECT, "reject_low_credibility",
-            f"source '{c.source_name}' (strength {c.strength:.2f}) contradicts established "
+            f"source '{c.source_name}' ({described}) contradicts established "
             f"claim #{strongest.id} ('{strongest.object_value}', effective confidence "
             f"{effective:.2f}); under {REJECT_RATIO:.0%} of it, so not believed",
             ids,
         )
-    if c.strength < MIN_CREDIBLE_STRENGTH and c.strength < effective:
+    if strength < MIN_CREDIBLE_STRENGTH and strength < effective:
         return Decision(
             Action.REJECT, "reject_low_credibility",
-            f"source '{c.source_name}' (strength {c.strength:.2f}) is below the minimum "
+            f"source '{c.source_name}' ({described}) is below the minimum "
             f"{MIN_CREDIBLE_STRENGTH:.2f} needed to overturn claim #{strongest.id} "
             f"('{strongest.object_value}')",
             ids,
@@ -217,6 +222,24 @@ def coexist_different_context(ctx: RuleContext) -> Decision | None:
 
 def add_new(ctx: RuleContext) -> Decision | None:
     return Decision(Action.ADD, "add_new", "no existing memory to reconcile with; stored as new")
+
+
+DOMINANCE_MARGIN = 0.15  # opt-in auto-resolution: support lead needed to settle a conflict
+
+
+def resolve_dominant_evidence(support_a: float, support_b: float) -> str | None:
+    """Opt-in policy for an open conflict: keep the side whose support clearly dominates.
+
+    Pure function over the two sides' un-penalised support (noisy-OR of their
+    independent sources). Returns "keep_a", "keep_b", or None to leave the
+    conflict open. Not part of RULES: it settles an existing conflict rather
+    than classifying a new statement, and it only runs when enabled.
+    """
+    if support_a - support_b >= DOMINANCE_MARGIN:
+        return "keep_a"
+    if support_b - support_a >= DOMINANCE_MARGIN:
+        return "keep_b"
+    return None
 
 
 @dataclass(frozen=True)

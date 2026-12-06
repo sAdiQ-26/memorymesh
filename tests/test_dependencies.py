@@ -143,3 +143,38 @@ def test_resumed_claim_inherits_dependencies(ingest, session):
     assert result.decision.action == "RETROACTIVE_INSERT"
     dependencies = session.scalars(select(Dependency).order_by(Dependency.id)).all()
     assert len(dependencies) == 2 and dependencies[0].claim_id != dependencies[1].claim_id
+
+
+def test_future_dated_change_flags_dependents_once_its_date_arrives(ingest, session, pipeline):
+    ingest("Server A uses Python 3.11.", "wiki", "2025-01-15")
+    library = ingest(LIBRARY, "wiki", "2025-02-01").claim
+    # Recorded on 10 May, effective 1 June: on 10 May the current value is still 3.11.
+    announced = ingest("Server A migrated to Python 3.12.", "log", "2025-06-01",
+                       recorded_at="2025-05-10")
+    assert announced.decision.action == "SUPERSEDE"
+    assert library.is_stale is False and stale_logs(session) == []
+
+    # The next ingestion after 1 June notices that the date has arrived.
+    later = ingest("Bob works in Engineering.", "hr", "2025-06-05")
+    assert library.is_stale is True and "3.12" in library.stale_reason
+    [due] = [f for f in later.follow_ups if f.action == "MARK_STALE"]
+    assert due.recorded_at == datetime(2025, 6, 5)
+    revisions = session.scalars(select(ClaimRevision).where(
+        ClaimRevision.claim_id == library.id).order_by(ClaimRevision.id)).all()
+    assert [r.is_stale for r in revisions] == [False, True]
+
+
+def test_recheck_is_idempotent_and_propagates_transitively(ingest, session, pipeline):
+    ingest("Server A uses Python 3.11.", "wiki", "2025-01-15")
+    library = ingest(LIBRARY, "wiki", "2025-02-01").claim
+    feature = ingest("Server B supports sso-plugin.", "wiki", "2025-02-02", depends_on=[
+        DependencyCondition(predicate="supports_library", operator="==",
+                            value="legacy-auth-lib", entity="Server A")]).claim
+    ingest("Server A migrated to Python 3.12.", "log", "2025-06-01", recorded_at="2025-05-10")
+    assert (library.is_stale, feature.is_stale) == (False, False)
+
+    logs = pipeline.recheck_dependencies("2025-06-02")
+    assert [(log.action, log.affected_claim_ids) for log in logs] == [
+        ("MARK_STALE", [library.id]), ("MARK_STALE", [feature.id])]
+    assert "itself stale" in feature.stale_reason
+    assert pipeline.recheck_dependencies("2025-06-03") == []

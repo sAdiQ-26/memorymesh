@@ -29,6 +29,16 @@ class Candidate:
     strength: float  # source reliability x extraction confidence
     source_name: str
     raw_text: str
+    # Earlier weak statements of the same value that were rejected on their own
+    # (or lost an automatic resolution), and the noisy-OR of their independent
+    # sources together with this statement. Filled in by the pipeline.
+    pooled_claim_ids: list[int] = field(default_factory=list)
+    pooled_strength: float | None = None
+
+    @property
+    def credibility(self) -> float:
+        """Strength used to decide whether this statement may overturn a claim."""
+        return self.strength if self.pooled_strength is None else self.pooled_strength
 
 
 @dataclass

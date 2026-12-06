@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import time
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 from fastapi.testclient import TestClient
 
 from memorymesh.api.main import create_app
 from memorymesh.core.timeutil import FixedClock
+from memorymesh.extraction.rule_based import RuleBasedExtractor
 
 WIKI = {"name": "ops wiki", "kind": "document", "reliability": 0.8}
 LOG = {"name": "deploy log", "kind": "log", "reliability": 0.9}
@@ -277,3 +281,64 @@ def test_ui_is_served(client):
     assert page.status_code == 200 and "MemoryMesh" in page.text
     script = client.get("/ui/app.js")
     assert script.status_code == 200 and "/graph" in script.text
+
+
+# --- concurrency and opt-in policies ---------------------------------------------------
+
+class SlowExtractor(RuleBasedExtractor):
+    """Widens the window between reading a slot and writing to it."""
+
+    def extract(self, text, reference_time=None):
+        time.sleep(0.05)
+        return super().extract(text, reference_time)
+
+
+def test_concurrent_ingests_are_serialised(tmp_path, monkeypatch):
+    """Without the write lock two requests both create "Server A" (IntegrityError, 500)."""
+    for name in ("MEMORYMESH_EXTRACTOR", "MEMORYMESH_JUDGE", "MEMORYMESH_EMBEDDINGS"):
+        monkeypatch.delenv(name, raising=False)
+    app = create_app(f"sqlite:///{tmp_path / 'concurrent.db'}", clock=FixedClock("2025-09-01"))
+    app.state.extractor = SlowExtractor()
+    sources = [{"name": f"collector {i}", "kind": "log"} for i in range(8)]
+    with TestClient(app) as client:
+        for i, source in enumerate(sources):   # sources exist, so no early write serialises
+            post(client, f"Box {i} uses Python 3.9", source, "2025-01-01")
+
+        def send(source):
+            body = {"text": "Server A uses Python 3.10", "source": source,
+                    "event_time": "2025-01-15", "recorded_at": "2025-01-15"}
+            return client.post("/ingest", json=body).json()["results"][0]["decision"]["action"]
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            actions = list(pool.map(send, sources))
+        entities = [e["canonical_name"] for e in client.get("/entities").json()]
+    app.state.engine.dispose()
+    assert sorted(actions) == ["ADD"] + ["CORROBORATE"] * 7
+    assert entities.count("Server A") == 1
+
+
+def test_auto_resolution_is_enabled_by_environment(monkeypatch):
+    monkeypatch.setenv("MEMORYMESH_AUTO_RESOLVE", "1")
+    app = create_app("sqlite://", clock=FixedClock("2025-09-01"))
+    with TestClient(app) as client:
+        post(client, "Alice's office is in Berlin", HR, "2025-02-01")
+        for source in (DIRECTORY, WIKI, LOG):
+            post(client, "Alice's office is in Munich", source, "2025-02-01")
+        assert client.get("/conflicts").json() == []
+        resolved = client.get("/conflicts", params={"status": "resolved"}).json()
+        decisions = client.get("/decisions").json()
+    app.state.engine.dispose()
+    assert len(resolved) == 1
+    assert any(d["rule"] == "resolve_dominant_evidence" for d in decisions)
+
+
+def test_recheck_dependencies_endpoint(client):
+    post(client, "Server A uses Python 3.11.", WIKI, "2025-01-15")
+    post(client, "Server A supports legacy-auth-lib (requires Python <= 3.11).", WIKI,
+         "2025-02-01")
+    body = {"text": "Server A migrated to Python 3.12.", "source": LOG,
+            "event_time": "2025-06-01", "recorded_at": "2025-05-10"}
+    assert client.post("/ingest", json=body).status_code == 200
+    changes = client.post("/dependencies/recheck").json()     # API clock: 2025-09-01
+    assert [c["action"] for c in changes] == ["MARK_STALE"]
+    assert client.post("/dependencies/recheck").json() == []
