@@ -296,3 +296,122 @@ def test_ask_end_to_end(canonical, query):
     assert believed.answers[0].answer.status == "active"
     history = query.ask("Show the history of Server A's Python version")
     assert [h.value for h in history.history] == ["3.10", "3.12"] and history.answers == []
+
+
+# --- constraints and abstention (v2, item 4) ------------------------------------------
+
+@pytest.fixture()
+def people(ingest):
+    ingest("Rita lives in Delhi.", "hr", "2025-01-01")
+    ingest("Rita prefers Python for data work.", "wiki", "2025-01-01")
+    ingest("Rita prefers Go for backend services.", "wiki", "2025-02-01")
+
+
+def test_question_without_a_subject_keeps_its_date(canonical, query):
+    response = query.ask("Which Python version was in use as of March 2025?")
+    assert response.parsed.subject is None and response.question_type == "historical"
+    assert [a.answer.value for a in response.answers] == ["3.10"]
+
+
+def test_question_without_a_subject_keeps_its_scope(canonical, scoped, query):
+    response = query.ask("Which Postgres version runs in staging?")
+    assert response.question_type == "context"
+    assert [(a.subject, a.answer.value) for a in response.answers] == [("Orders DB", "16")]
+    assert response.answers[0].alternatives == []  # production is not mixed in
+
+
+def test_preference_question_keeps_its_use(people, query):
+    backend = query.ask("What does Rita prefer for backend work?")
+    assert backend.parsed.context == {"use": "backend"}
+    assert backend.answers[0].answer.value == "Go"
+    assert backend.answers[0].alternatives == []
+    frontend = query.ask("What does Rita prefer for frontend?")
+    assert frontend.abstained is True and "use" in frontend.abstain_reason
+
+
+def test_profile_request_returns_the_profile(people, query):
+    response = query.ask("Tell me about Rita.")
+    assert response.question_type == "profile" and response.abstained is False
+    assert {a.predicate for a in response.answers} == {"lives_in", "prefers"}
+
+
+@pytest.mark.parametrize("question", [
+    "What is Server A's favourite opera?",   # a known subject, an attribute never stored
+    "Which database does Server A use?",
+    "Who won the World Cup?",                # nothing to do with memory
+    "What is the capital of France?",
+])
+def test_abstains_when_nothing_relevant_is_stored(canonical, people, query, question):
+    response = query.ask(question)
+    assert response.abstained is True and response.answers == []
+    assert "below the floor" in response.abstain_reason
+
+
+def test_abstains_on_a_known_predicate_with_no_claim(canonical, query):
+    response = query.ask("What Node version does Server A run?")
+    assert response.abstained is True
+    assert response.abstain_reason.startswith("No memory of Server A uses_node_version")
+
+
+def test_search_by_words_still_finds_a_stored_value(canonical, people, query):
+    response = query.ask("Anything about Delhi?")
+    assert response.question_type == "search"
+    assert response.answers[0].answer.value == "Delhi"
+
+
+def test_relevance_floor_is_what_decides(people, session, clock):
+    """A floor of 0 lets an unrelated question through; the tuned floor does not."""
+    loose = QueryService(session, clock=clock, relevance_floor=0.0)
+    assert loose.ask("Who won the World Cup?").answers != []
+    tuned = QueryService(session, clock=clock)
+    assert tuned.relevance_floor == ranking.RELEVANCE_FLOOR
+    assert tuned.ask("Who won the World Cup?").abstained is True
+
+
+def test_embedder_failure_abstains_instead_of_crashing(canonical, session, clock):
+    class Broken:
+        def embed(self, texts):
+            raise TimeoutError("embedding service did not answer")
+
+    response = QueryService(session, clock=clock, embedder=Broken()).ask("Anything about Delhi?")
+    assert response.abstained is True
+    assert response.abstain_reason.startswith("Search is unavailable (TimeoutError)")
+
+
+def test_answer_carries_evidence_and_uncertainty(ingest, query):
+    ingest("Maybe Rita lives in Pune.", "wiki", "2025-08-01")
+    answer = query.ask("Where does Rita live?").answers[0]
+    assert [(e.source, e.quote, e.hedged, e.extraction_method)
+            for e in answer.answer.evidence] == [
+        ("ops wiki", "Maybe Rita lives in Pune.", True, "rule")]
+    assert any("hedged" in reason for reason in answer.uncertainty)
+    assert any("below 0.70" in reason for reason in answer.uncertainty)
+
+
+def test_contested_answer_lists_the_conflict_as_uncertainty(ingest, query):
+    ingest("Alice's office is in Berlin.", "hr", "2025-08-01")
+    ingest("Alice's office is in Munich.", "directory", "2025-08-01")
+    answer = query.ask("Where is Alice's office?").answers[0]
+    assert any(r.startswith("unresolved conflict with 'Munich'") for r in answer.uncertainty)
+
+
+def test_firm_recent_answer_has_no_uncertainty(ingest, query):
+    ingest("Server Z uses Python 3.12.", "log", "2025-08-25")
+    ingest("Server Z uses Python 3.12.", "monitor", "2025-08-25")
+    assert query.ask("What Python version does Server Z use?").answers[0].uncertainty == []
+
+
+def test_parser_content_words_leave_out_question_words_subject_and_date():
+    parsed = parse_question("What was Server A's favourite opera in March 2025?", NAMES,
+                            REFERENCE)
+    assert parsed.content_words == ["favourite", "opera"]
+    assert parse_question("Tell me about Server A.", NAMES, REFERENCE).content_words == []
+
+
+def test_first_person_question_is_about_the_user(ingest, query):
+    assert query.ask("Where do I live?").abstained is True  # no "user" entity yet
+    ingest("I live in Pune.", "wiki", "2025-01-01")
+    ingest("Rita lives in Delhi.", "hr", "2025-01-01")
+    response = query.ask("Where do I live?")
+    assert response.parsed.subject == "user"
+    assert [a.answer.value for a in response.answers] == ["Pune"]

@@ -300,7 +300,7 @@ def _present(verb: str) -> str:
     return verb + "s"
 
 
-def _use_context(use: str | None) -> dict[str, str]:
+def use_context(use: str | None) -> dict[str, str]:
     """'for frontend development' -> {'use': 'frontend'}."""
     if not use:
         return {}
@@ -703,7 +703,7 @@ class RuleBasedExtractor:
             value = re.sub(r"^(?:a|an|the)\s+", "", m["val"].strip(), flags=re.I)
             if value and len(value.split()) <= 6:
                 return [Match(_clean_subject(m["subj"]), "person", "prefers", value,
-                              context=_use_context(m["use"]))]
+                              context=use_context(m["use"]))]
 
         m = SPEAKS_RE.match(core)
         if m:

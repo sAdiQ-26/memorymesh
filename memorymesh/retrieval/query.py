@@ -8,10 +8,23 @@ Two time axes on every query:
 "What is true now?"                -> neither set
 "What was true in March?"          -> valid time = March
 "What did we believe on May 1?"    -> record time = May 1 (valid time defaults to it)
+
+`ask()` keeps every constraint it parsed (subject, predicate, scope, date) on every
+path, and abstains when nothing in memory answers: an unknown subject or predicate, no
+claim at the time asked about, or, for a search by words, nothing whose relevance
+reaches the floor (ranking.RELEVANCE_FLOOR, tuned on eval/questions_dev.yaml).
+
+Relevance is word coverage: for each content word of the question, the best cosine
+similarity to any word of the claim (subject, predicate and its keywords, value, scope),
+averaged over the question's words. 1.0 means every asked word is found in the claim.
+Comparing word to word, not the question to a whole claim, keeps a one-word question
+from being diluted by a long claim description.
 """
+
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import date, datetime
 
@@ -23,15 +36,31 @@ from memorymesh.core.models import (
 )
 from memorymesh.core.predicates import REGISTRY, PredicateRegistry
 from memorymesh.core.schemas import (
-    AnswerItem, ConflictNote, ParsedQueryOut, QueryAnswer, QueryResponse, SourceOut,
-    TimelineEntry,
+    AnswerEvidence, AnswerItem, ConflictNote, ParsedQueryOut, QueryAnswer, QueryResponse,
+    SourceOut, TimelineEntry,
 )
 from memorymesh.core.timeutil import Clock, contains, fmt, to_naive_utc
 from memorymesh.engine import confidence as conf
+from memorymesh.engine.rules import ESTABLISHED_CONFIDENCE
 from memorymesh.extraction.entities import EntityResolver
 from memorymesh.retrieval import ranking
-from memorymesh.retrieval.embeddings import Embedder, HashingEmbedder
-from memorymesh.retrieval.nl_parser import parse_question
+from memorymesh.retrieval.embeddings import Embedder, HashingEmbedder, cosine
+from memorymesh.retrieval.nl_parser import ParsedQuery, content_words, parse_question
+
+WORD_RE = re.compile(r"[^\W_]+")
+
+
+def question_type(parsed: ParsedQuery) -> str:
+    """How a question was read: historical, context, specific, profile or search."""
+    if parsed.mode == "history" or parsed.as_of_valid_time or parsed.as_of_record_time:
+        return "historical"
+    if parsed.context:
+        return "context"
+    if parsed.predicate:
+        return "specific"
+    if parsed.subject and not parsed.content_words:
+        return "profile"
+    return "search"
 
 
 @dataclass
@@ -54,11 +83,13 @@ class QueryService:
         clock: Clock | None = None,
         registry: PredicateRegistry = REGISTRY,
         embedder: Embedder | None = None,
+        relevance_floor: float = ranking.RELEVANCE_FLOOR,
     ):
         self.session = session
         self.clock = clock or Clock()
         self.registry = registry
         self.embedder = embedder or HashingEmbedder()
+        self.relevance_floor = relevance_floor
         self.entities = EntityResolver(session, self.clock)
 
     # -- state reconstruction -------------------------------------------------
@@ -102,6 +133,11 @@ class QueryService:
             confidence=round(effective, 4), stored_confidence=round(state.confidence, 4),
             is_stale=state.is_stale, stale_reason=state.stale_reason,
             sources=self._sources(claim, record_time), score=round(score, 4),
+            evidence=[AnswerEvidence(source=e.source.name, quote=e.raw_text,
+                                     recorded_at=e.recorded_at, hedged=bool(e.hedged),
+                                     extraction_method=e.extraction_method)
+                      for e in claim.evidence
+                      if record_time is None or e.recorded_at <= record_time],
         )
 
     # -- structured queries -----------------------------------------------------
@@ -122,12 +158,12 @@ class QueryService:
         spec = self.registry.get(predicate)
         entity = self.entities.find(subject)
 
-        def answer(found, top, others, conflicts, challenges, text):
+        def answer(found, top, others, conflicts, challenges, text, uncertainty=()):
             return QueryAnswer(
                 subject=entity.canonical_name if entity else subject, predicate=predicate,
                 context=scope, as_of_valid_time=valid_time, as_of_record_time=record_time,
                 found=found, answer=top, alternatives=others, open_conflicts=conflicts,
-                rejected_challenges=challenges, text=text)
+                rejected_challenges=challenges, text=text, uncertainty=list(uncertainty))
 
         if entity is None:
             return answer(False, None, [], [], [], f"No memory of '{subject}'.")
@@ -172,7 +208,8 @@ class QueryService:
         conflicts = self._open_conflicts([i.claim_id for i in items], record_time)
         challenges = self._rejected_challenges(states, scope, valid_time)
         text = self._text(items, conflicts, challenges, spec.single_valued)
-        return answer(True, items[0], items[1:], conflicts, challenges, text)
+        return answer(True, items[0], items[1:], conflicts, challenges, text,
+                      self._uncertainty(items[0], conflicts))
 
     def profile(
         self,
@@ -222,56 +259,149 @@ class QueryService:
     # -- natural-language queries -----------------------------------------------
 
     def ask(self, question: str) -> QueryResponse:
-        """Answer a natural-language question by parsing it into a structured query."""
+        """Answer a natural-language question, keeping every constraint it states.
+
+        - subject and predicate: that one fact, at the time and scope asked about;
+        - predicate only: that fact for every subject that has it;
+        - subject only, nothing else asked: the subject's profile;
+        - otherwise: a search by the question's content words, limited to the subject
+          (if named), scope and time, that keeps only claims above the relevance floor.
+        When nothing is found the response abstains and says why.
+        """
         names = {e.canonical_name: list(e.aliases or [])
                  for e in self.session.scalars(select(Entity))}
         parsed = parse_question(question, names, self.clock.now(), self.registry)
-        response = QueryResponse(parsed=ParsedQueryOut(
+        response = QueryResponse(question_type=question_type(parsed), parsed=ParsedQueryOut(
             question=question, subject=parsed.subject, predicate=parsed.predicate,
             context=parsed.context, as_of_valid_time=parsed.as_of_valid_time,
             as_of_record_time=parsed.as_of_record_time, mode=parsed.mode))
-        if parsed.subject is None:
-            response.answers = self.search(question)
-        elif parsed.mode == "history":
-            response.history = self.history(parsed.subject, parsed.predicate, parsed.context)
-        elif parsed.predicate is None:
-            response.answers = self.profile(parsed.subject, parsed.context,
-                                            parsed.as_of_valid_time, parsed.as_of_record_time)
-        else:
+        times = (parsed.as_of_valid_time, parsed.as_of_record_time)
+        reason = None
+        if parsed.mode == "history":
+            if parsed.subject:
+                response.history = self.history(parsed.subject, parsed.predicate,
+                                                parsed.context)
+                reason = f"No recorded history of {parsed.subject} {parsed.predicate or ''}"
+            else:
+                reason = "A history question needs a subject that is in memory."
+        elif parsed.predicate and parsed.subject:
             response.answers = [self.get(parsed.subject, parsed.predicate, parsed.context,
-                                         parsed.as_of_valid_time, parsed.as_of_record_time)]
+                                         *times)]
+        elif parsed.predicate:
+            response.answers = self._for_every_subject(parsed.predicate, parsed.context, *times)
+            reason = f"No memory of '{parsed.predicate}' for anyone" + self._where_when(
+                parsed.context, *times) + "."
+        elif parsed.subject and not parsed.content_words:
+            response.answers = self.profile(parsed.subject, parsed.context, *times)
+            reason = f"No memory of {parsed.subject}{self._where_when(parsed.context, *times)}."
+        else:
+            response.answers, reason = self._search(
+                parsed.content_words, parsed.subject, parsed.context, *times)
+        if not any(a.found for a in response.answers) and not response.history:
+            response.abstained = True
+            unanswered = [a.text for a in response.answers if not a.found]
+            response.abstain_reason = unanswered[0] if unanswered else reason
         return response
 
     def search(self, text: str, limit: int = 3) -> list[QueryAnswer]:
-        """Fallback when no known entity is named: rank current claims by text similarity."""
-        now = self.clock.now()
-        candidates = [c for c in self.session.scalars(
-            select(Claim).where(Claim.status.in_(BELIEVED)))
-            if contains(c.valid_from, c.valid_to, now)]
+        """Current claims relevant to `text`; empty when nothing reaches the floor."""
+        return self._search(content_words(text, [], []), limit=limit)[0]
+
+    def _for_every_subject(self, predicate: str, context: dict, as_of_valid_time,
+                           as_of_record_time) -> list[QueryAnswer]:
+        """One answer per subject that has a claim for `predicate` at that time and scope."""
+        predicate = self.registry.canonical(predicate)
+        subjects = self.session.scalars(
+            select(Entity).join(Claim, Claim.subject_entity_id == Entity.id)
+            .where(Claim.predicate == predicate).distinct().order_by(Entity.id)).all()
+        answers = [self.get(e.canonical_name, predicate, context, as_of_valid_time,
+                            as_of_record_time) for e in subjects]
+        found = [a for a in answers if a.found]
+        found.sort(key=lambda a: -a.answer.score)
+        return found
+
+    @staticmethod
+    def _where_when(context: dict, valid_time, record_time) -> str:
+        where = f" in scope {context}" if context else ""
+        when = f" as of {fmt(valid_time)}" if valid_time else ""
+        known = f" as known on {fmt(record_time)}" if record_time else ""
+        return where + when + known
+
+    def _document(self, claim: Claim) -> str:
+        """The words a claim is searched by: subject, predicate and its keywords, value."""
+        keywords = " ".join(self.registry.get(claim.predicate).keywords)
+        scope = " ".join(str(v) for v in (claim.context or {}).values())
+        return (f"{claim.subject.canonical_name} {claim.predicate.replace('_', ' ')} "
+                f"{keywords} {claim.object_value} {scope}")
+
+    def _relevance(self, words: list[str], candidates: list[Claim]) -> list[float]:
+        """Word coverage of `words` by each candidate claim (see the module docstring)."""
+        documents = [sorted(set(WORD_RE.findall(self._document(c).casefold())))
+                     for c in candidates]
+        vocabulary = list(dict.fromkeys(words + [w for doc in documents for w in doc]))
+        vectors = dict(zip(vocabulary, self.embedder.embed(vocabulary)))
+        return [sum(max((cosine(vectors[q], vectors[d]) for d in doc), default=0.0)
+                    for q in words) / len(words) for doc in documents]
+
+    def _search(self, words: list[str], subject: str | None = None,
+                context: dict | None = None, as_of_valid_time=None, as_of_record_time=None,
+                limit: int = 3) -> tuple[list[QueryAnswer], str | None]:
+        """Rank the claims that hold at the time asked about by relevance to `words`.
+
+        Only claims of `subject` (if given) and in `context` take part. A claim whose
+        relevance is under the floor is never returned. Returns the answers and, when
+        there are none, the reason.
+        """
+        record_time = to_naive_utc(as_of_record_time)
+        valid_time = to_naive_utc(as_of_valid_time) or record_time or self.clock.now()
+        about = f" about {subject}" if subject else ""
+        text = " ".join(words)
+        if not words:
+            return [], "The question names nothing to look for."
+        query = select(Claim).where(Claim.status.in_(BELIEVED))
+        if subject:
+            entity = self.entities.find(subject)
+            if entity is None:
+                return [], f"No memory of '{subject}'."
+            query = query.where(Claim.subject_entity_id == entity.id)
+        candidates = [c for c in self.session.scalars(query.order_by(Claim.id))
+                      if contains(c.valid_from, c.valid_to, valid_time)
+                      and ranking.context_match(context, c.context) > 0.0]
         if not candidates:
-            return []
-        documents = [f"{c.subject.canonical_name} {c.predicate.replace('_', ' ')} "
-                     f"{c.object_value} {c.raw_text}" for c in candidates]
-        vectors = self.embedder.embed([text] + documents)
-        scored = []
-        for claim, vector in zip(candidates, vectors[1:]):
-            relevance = max(0.0, sum(a * b for a, b in zip(vectors[0], vector)))
-            effective = conf.claim_effective_confidence(claim, self.registry, now)
-            total = ranking.score(relevance, effective, 1.0,
-                                  ranking.recency(claim.valid_from, now))
+            return [], f"No memory{about}{self._where_when(context or {}, as_of_valid_time, None)}."
+        try:
+            relevances = self._relevance(words, candidates)
+        except Exception as error:  # the embedder may be a remote service; never a 500
+            return [], (f"Search is unavailable ({type(error).__name__}), so no answer "
+                        "was given.")
+        scored, best = [], 0.0
+        for claim, relevance in zip(candidates, relevances):
+            best = max(best, relevance)
+            if relevance < self.relevance_floor:
+                continue
+            effective = conf.claim_effective_confidence(claim, self.registry, valid_time)
+            total = ranking.score(relevance, effective,
+                                  ranking.context_match(context, claim.context),
+                                  ranking.recency(claim.valid_from, valid_time))
             scored.append((total, claim))
+        if not scored:
+            return [], (f"Nothing in memory{about} is relevant to '{text}' (best relevance "
+                        f"{best:.2f}, below the floor of {self.relevance_floor:.2f}).")
         scored.sort(key=lambda pair: (-pair[0], pair[1].id))
         answers, seen = [], set()
-        for total, claim in scored:
+        for _, claim in scored:
             slot = (claim.subject_entity_id, claim.predicate, claim.context_key)
-            if total <= 0 or slot in seen:
+            if slot in seen:
                 continue
             seen.add(slot)
-            answers.append(self.get(claim.subject.canonical_name, claim.predicate,
-                                    claim.context))
+            found = self.get(claim.subject.canonical_name, claim.predicate,
+                             {**(claim.context or {}), **(context or {})},
+                             as_of_valid_time, as_of_record_time)
+            if found.found:
+                answers.append(found)
             if len(answers) >= limit:
                 break
-        return answers
+        return answers, None if answers else f"No memory{about} holds at that time."
 
     # -- supporting detail ------------------------------------------------------
 
@@ -314,6 +444,22 @@ class QueryService:
             and s.valid_from <= valid_time
             and ranking.context_match(scope, s.claim.context) > 0.0
         ]
+
+    @staticmethod
+    def _uncertainty(top: AnswerItem, conflicts: list[ConflictNote]) -> list[str]:
+        """What argues against the top answer, in words. Empty when nothing does."""
+        reasons = [f"unresolved conflict with '{c.other_value}' from "
+                   f"{', '.join(c.other_sources)}" for c in conflicts
+                   if c.claim_id == top.claim_id]
+        if top.is_stale:
+            reasons.append(f"flagged stale: {top.stale_reason}")
+        if top.confidence < ESTABLISHED_CONFIDENCE:
+            reasons.append(f"confidence {top.confidence:.2f} is below "
+                           f"{ESTABLISHED_CONFIDENCE:.2f}, the level the engine treats as "
+                           "established")
+        if top.evidence and all(e.hedged for e in top.evidence):
+            reasons.append("every supporting statement was hedged ('maybe', 'I think')")
+        return reasons
 
     @staticmethod
     def _text(items: list[AnswerItem], conflicts: list[ConflictNote], challenges: list[str],

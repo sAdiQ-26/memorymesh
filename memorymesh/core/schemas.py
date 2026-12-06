@@ -228,6 +228,16 @@ class ResolveResponse(BaseModel):
 
 # --- retrieval --------------------------------------------------------------
 
+class AnswerEvidence(BaseModel):
+    """One statement that supports an answer, as it was recorded."""
+
+    source: str
+    quote: str
+    recorded_at: datetime
+    hedged: bool
+    extraction_method: str | None
+
+
 class AnswerItem(BaseModel):
     claim_id: int
     subject: str
@@ -243,6 +253,7 @@ class AnswerItem(BaseModel):
     stale_reason: str | None
     sources: list[SourceOut]
     score: float
+    evidence: list[AnswerEvidence] = Field(default_factory=list)
 
 
 class ConflictNote(BaseModel):
@@ -265,6 +276,9 @@ class QueryAnswer(BaseModel):
     open_conflicts: list[ConflictNote]
     rejected_challenges: list[str]
     text: str
+    # Why the top answer may be wrong (open conflict, stale, low confidence, only hedged
+    # evidence). Empty when nothing known argues against it.
+    uncertainty: list[str] = Field(default_factory=list)
 
 
 class TimelineEntry(BaseModel):
@@ -300,5 +314,10 @@ class ParsedQueryOut(BaseModel):
 
 class QueryResponse(BaseModel):
     parsed: ParsedQueryOut | None = None
+    # How the question was read: specific | profile | historical | context | search.
+    question_type: str | None = None
     answers: list[QueryAnswer] = Field(default_factory=list)
     history: list[TimelineEntry] = Field(default_factory=list)
+    # True when nothing in memory answers the question; abstain_reason says why.
+    abstained: bool = False
+    abstain_reason: str | None = None

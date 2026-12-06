@@ -8,6 +8,11 @@ EXACT_MATCH = 1.0
 SCOPED_FOR_UNSCOPED_QUERY = 0.9   # query has no scope; the claim is about one scope
 GENERAL_FOR_SCOPED_QUERY = 0.6    # query names a scope; the claim is general
 RECENCY_HALF_LIFE_DAYS = 365
+# A search by words returns nothing whose relevance (word coverage, see
+# retrieval/query.py) is below this. Tuned on eval/questions_dev.yaml only: every floor
+# from 0.30 to 1.00 scored best there, and the rule fixed before the sweep picks the
+# midpoint of that band. See eval/README.md.
+RELEVANCE_FLOOR = 0.65
 
 
 def _clean(context: dict | None) -> dict[str, str]:

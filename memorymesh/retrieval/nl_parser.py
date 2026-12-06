@@ -1,15 +1,20 @@
 """Rule-based parser: a natural-language question -> a structured query.
 
 It recognises:
-- the subject, by matching known entity names and aliases in the question
+- the subject, by matching known entity names and aliases in the question; a question in
+  the first person ("Where do I live?") is about the entity "user", as statements are
 - the predicate, by registry keywords (longest keyword wins)
-- a context scope ("in staging")
+- a context scope ("in staging"), and for preferences a use ("prefer for backend")
 - one date, as valid time ("as of March 2025") or, with a belief verb, as
   record time ("what did the system believe on May 1")
 - history questions ("history", "timeline", "over time")
 
+- the content words: what is left once question words, the subject, the date and the
+  scope are taken out ("favourite opera" in "What is Server B's favourite opera?").
+  A question about a known subject with no content words asks for its profile.
+
 It does not understand arbitrary language. Anything it cannot place is left
-as None and the caller falls back to a wider lookup.
+as None and the caller falls back to a wider lookup, which may abstain.
 """
 
 from __future__ import annotations
@@ -20,7 +25,7 @@ from datetime import datetime, timedelta
 
 from memorymesh.core.predicates import REGISTRY, PredicateRegistry
 from memorymesh.core.timeutil import DATE_EXPR_RE, parse_date_expr
-from memorymesh.extraction.rule_based import ENVIRONMENTS
+from memorymesh.extraction.rule_based import ENVIRONMENTS, USER, use_context
 
 HISTORY_RE = re.compile(
     r"\b(history|timeline|over\s+time|changes?|changed|evolution|evolved|all\s+versions)\b", re.I)
@@ -33,6 +38,18 @@ ENV_RE = re.compile(
     r"\b(?:in|on|for)\s+(?:the\s+)?(?P<env>staging|stage|production|prod|development|dev|test|qa)\b",
     re.I)
 REGION_RE = re.compile(r"\bin\s+the\s+(?P<region>[A-Za-z-]+)\s+region\b", re.I)
+FIRST_PERSON_RE = re.compile(r"\b(?:i|me|my|mine|myself)\b", re.I)
+# "What does Rita prefer for backend work?": the use a preference is for, at the end.
+USE_RE = re.compile(r"\bfor\s+(?P<use>[A-Za-z][\w-]*(?:\s+[A-Za-z][\w-]*){0,2})\s*[?.!]*\s*$")
+# Words that say nothing about what is asked: question words, auxiliaries, and the
+# words of a profile request ("tell me about", "what do you know about", "summary of").
+STOP_WORDS = frozenset("""
+a an the of for to in on at by about with from and or is are was were be been being am
+do does did has have had what which who whom whose where when why how me my we our you
+your us i it its tell give show know knew there any anything something everything all
+now currently today please summary summarise summarize overview profile details detail
+info information describe can could would should will s use uses used using run runs
+running ran""".split())
 
 
 @dataclass
@@ -44,6 +61,7 @@ class ParsedQuery:
     as_of_valid_time: datetime | None = None
     as_of_record_time: datetime | None = None
     mode: str = "current"  # current | history
+    content_words: list[str] = field(default_factory=list)
 
 
 def _words(text: str) -> str:
@@ -62,6 +80,22 @@ def find_subject(question: str, entity_names: dict[str, list[str]]) -> str | Non
                 if best is None or len(needle) > best[0]:
                     best = (len(needle), canonical)
     return best[1] if best else None
+
+
+def content_words(question: str, removed_spans: list[tuple[int, int]],
+                  subject_names: list[str]) -> list[str]:
+    """Words of the question that say what is asked, in order, without repeats."""
+    kept, last = [], 0
+    for start, end in sorted(removed_spans):
+        kept.append(question[last:start])
+        last = max(last, end)
+    kept.append(question[last:])
+    names = set(_words(" ".join(subject_names)).split())
+    words = []
+    for word in _words(" ".join(kept)).split():
+        if word not in STOP_WORDS and word not in names and word not in words:
+            words.append(word)
+    return words
 
 
 def find_predicate(question: str, registry: PredicateRegistry = REGISTRY) -> str | None:
@@ -84,17 +118,27 @@ def parse_question(
     """`entity_names` maps canonical name -> aliases. `reference` supplies missing years."""
     parsed = ParsedQuery(question=question)
     parsed.subject = find_subject(question, entity_names)
+    if parsed.subject is None and USER in entity_names and FIRST_PERSON_RE.search(question):
+        parsed.subject = USER
     parsed.predicate = find_predicate(question, registry)
 
+    removed: list[tuple[int, int]] = []
     env = ENV_RE.search(question)
     if env:
         parsed.context["environment"] = ENVIRONMENTS[env["env"].lower()]
+        removed.append(env.span())
     region = REGION_RE.search(question)
     if region:
         parsed.context["region"] = region["region"].lower()
+        removed.append(region.span())
+    use = USE_RE.search(question) if parsed.predicate == "prefers" else None
+    if use:
+        parsed.context.update(use_context(use["use"]))
+        removed.append(use.span())
 
     date = DATE_RE.search(question)
     if date:
+        removed.append(date.span())
         span = parse_date_expr(date["date"], reference)
         if span is not None:
             if BELIEF_RE.search(question):
@@ -105,4 +149,7 @@ def parse_question(
 
     if HISTORY_RE.search(question):
         parsed.mode = "history"
+    subject_names = [parsed.subject, *entity_names.get(parsed.subject, [])] \
+        if parsed.subject else []
+    parsed.content_words = content_words(question, removed, subject_names)
     return parsed

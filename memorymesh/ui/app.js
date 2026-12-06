@@ -251,7 +251,17 @@ function answerCard(a) {
       ${esc(a.answer.stale_reason)}</div>` : ""}
     ${a.rejected_challenges.map((r) => `<div class="note rejected">Not believed:
       ${esc(r)}</div>`).join("")}
+    ${uncertaintyNote(a.uncertainty)}
+    ${a.answer.evidence.map((e) => `<div class="meta evidence">“${esc(e.quote)}” · ${esc(e.source)}
+      ${e.hedged ? " · hedged" : ""}</div>`).join("")}
   </div>`;
+}
+
+// Conflicts and staleness have their own notes above; the rest of the reasons go here.
+function uncertaintyNote(reasons) {
+  const rest = (reasons || []).filter((r) => !r.startsWith("unresolved conflict")
+    && !r.startsWith("flagged stale"));
+  return rest.length ? `<div class="note warn">Uncertain: ${esc(rest.join("; "))}.</div>` : "";
 }
 
 async function ask(question) {
@@ -260,11 +270,16 @@ async function ask(question) {
   try {
     const r = await api(`/query?q=${encodeURIComponent(question)}`);
     const p = r.parsed;
-    let html = `<div class="meta" style="margin-bottom:8px">Read as: subject
-      <b>${esc(p.subject || "unknown")}</b>, predicate <code>${esc(p.predicate || "any")}</code>,
+    const scope = scopeText(p.context || {});
+    let html = `<div class="meta" style="margin-bottom:8px">Read as a <b>${esc(r.question_type)}</b>
+      question: subject <b>${esc(p.subject || "unknown")}</b>, predicate
+      <code>${esc(p.predicate || "any")}</code>${scope ? `, scope <b>${esc(scope)}</b>` : ""},
       valid time <b>${p.as_of_valid_time ? when(p.as_of_valid_time) : "now"}</b>,
       knowledge as of <b>${p.as_of_record_time ? when(p.as_of_record_time) : "today"}</b></div>`;
-    if (p.mode === "history") {
+    if (r.abstained) {
+      html += `<div class="note warn">No answer: ${esc(r.abstain_reason ||
+        "nothing in memory answers that question")}</div>`;
+    } else if (p.mode === "history") {
       html += `<table><tr><th>Value</th><th>Valid</th><th>Status</th><th>Conf.</th>
         <th>Sources</th></tr>${r.history.map((t) => `<tr class="clickable"
         data-claim="${t.claim_id}"><td><b>${esc(t.value)}</b></td>

@@ -103,3 +103,57 @@ The runner scores the first decision of each statement.
   the rule-based one when a call fails, so check that calls succeeded before reporting.
 - 86 statements is small. Precision and recall on 2 to 13 labels per action move a lot
   with one case.
+
+# Retrieval benchmark (v2, item 4)
+
+Does `ask()` answer correctly, keep the constraints of the question (subject, predicate,
+scope, preference use, date), and abstain when memory has no answer?
+
+```bash
+.venv/bin/python -m eval.questions                 # validation set
+.venv/bin/python -m eval.questions --sweep         # validation set, floors 0.00 to 1.00
+.venv/bin/python -m eval.questions --split test    # test set: run once, already done
+```
+
+- `questions_dev.yaml` (validation, 33 questions) and `questions_test.yaml` (test, 33
+  questions) each load their own memory (14 statements, different entities and values)
+  into a fresh in-memory database with the rule-based extractor.
+- Question types: specific, historical, context, profile, and no_memory (should
+  abstain). Two historical/context questions in each set should also abstain.
+- Both sets were written before the item 4 code. The relevance floor was tuned on the
+  validation set only. The choice rule was fixed before the sweep: the midpoint of the
+  widest band of consecutive floors with the best validation accuracy.
+
+## Results
+
+Measured on 7 December 2026.
+
+| Split | Questions | Before item 4 | After item 4 | Wrong answers after |
+|---|---:|---:|---:|---:|
+| validation | 33 | 25 (8 wrong answers) | 33 | 0 |
+| test (run once) | 33 | not run | 33 | 0 |
+
+- **Before** is the code at `bf9e9e3`, validation only. The test set was not run before
+  item 4, so that it was run exactly once.
+- **The floor.**
+  - With whole-text cosine relevance, no floor gave more than 32/33 on validation.
+    "Who is in Bengaluru?" scored 0.16 and "Who won the World Cup?" scored 0.31.
+  - Relevance was changed to word coverage (ARCHITECTURE Decision 45). The sweep then
+    gave 33/33 for every floor from 0.30 to 1.00.
+  - The fixed rule picks the midpoint, **0.65**. Only 8 validation questions go through
+    the search path, so the data bounds the floor from below (above about 0.25) and
+    hardly at all from above.
+- **The single test run.** It was done at the item 4 code before one more change:
+  first-person questions ("Where do I live?") now map to the `user` entity. That change
+  applies only when a `user` entity exists; the test memory has none, so it cannot change
+  any test result. The test set was not re-run.
+- **How to read 33/33.**
+  - The same author wrote both question sets, the system and the labels. The phrasing
+    of the two sets is similar.
+  - So these numbers show that the implemented question shapes behave as designed. They
+    are not an estimate of accuracy on other people's questions.
+  - Known gaps that neither set covers:
+    - "Where does Rita work?" maps to the team predicate (`works_in`), not the employer.
+    - A history question with no subject abstains.
+    - A question that matches a claim only through words outside the claim's
+      subject/predicate/value (for example a synonym) abstains.

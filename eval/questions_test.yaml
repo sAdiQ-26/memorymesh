@@ -1,0 +1,70 @@
+# Retrieval TEST set (v2, item 4). Run ONCE, after the relevance floor was tuned on
+# eval/questions_dev.yaml. Written before the item 4 code, with its own memory (different
+# entities and values from the validation set). Do not tune anything on this file.
+#
+# expect:      the top answer's value (the first answer when several subjects match)
+# expect_all:  every listed value appears among the answers (profiles, multi-valued facts)
+# history:     the values of a history question, oldest first
+# abstain:     the system should say it has no memory that answers the question
+now: 2025-09-01
+memory:
+  - ["Server K uses Python 3.8.", ops wiki, 2024-02-01]
+  - ["Server K upgraded to Python 3.12.", deploy log, 2025-05-01]
+  - ["Server K supports pydantic.", ops wiki, 2024-03-01]
+  - ["Inventory DB runs Postgres 13 in production.", ops wiki, 2024-01-01]
+  - ["Inventory DB runs Postgres 16 in staging.", ops wiki, 2025-01-01]
+  - ["Edge Proxy runs Node 20.", ops wiki, 2024-07-01]
+  - ["Meera lives in Chennai.", hr system, 2024-01-01]
+  - ["Meera moved to Hyderabad.", hr system, 2025-04-01]
+  - ["Meera prefers Rust for systems programming.", chat, 2024-02-01]
+  - ["Meera prefers Python for scripting.", chat, 2024-02-01]
+  - ["Meera works at Infosys.", hr system, 2024-01-01]
+  - ["Meera speaks Tamil and Telugu.", hr system, 2024-01-01]
+  - ["Kabir's office is in Noida.", office directory, 2024-02-01]
+  - ["Kabir works on the Search team in Platform.", hr system, 2024-02-01]
+questions:
+  # specific: one fact, asked directly
+  - {q: "Which Python version is Server K running?", type: specific, expect: "3.12"}
+  - {q: "Where does Meera live now?", type: specific, expect: Hyderabad}
+  - {q: "Who is Meera's employer?", type: specific, expect: Infosys}
+  - {q: "Where is Kabir's office located?", type: specific, expect: Noida}
+  - {q: "What languages does Meera speak?", type: specific, expect_all: [Tamil, Telugu]}
+  - {q: "Which Node version is on Edge Proxy?", type: specific, expect: "20"}
+  - {q: "What team does Kabir work on?", type: specific, expect: Platform/Search}
+  - {q: "Does Server K support pydantic?", type: specific, expect: pydantic}
+  - {q: "Is anything using pydantic?", type: specific, expect: pydantic}
+  - {q: "Who lives in Hyderabad?", type: specific, expect: Hyderabad}
+  - {q: "Anything about Infosys?", type: specific, expect: Infosys}
+  # historical: a past time, a past belief, or a history
+  - {q: "Which Python version did Server K run in December 2024?", type: historical,
+     expect: "3.8"}
+  - {q: "Where did Meera live in 2024?", type: historical, expect: Chennai}
+  - {q: "What Python version was in use in March 2024?", type: historical, expect: "3.8"}
+  - {q: "Show the history of Server K's Python version", type: historical,
+     history: ["3.8", "3.12"]}
+  - {q: "What did the system believe on April 1 2025 about Server K's Python version?",
+     type: historical, expect: "3.8"}
+  - {q: "Which Postgres version did Inventory DB run in staging in June 2024?",
+     type: historical, abstain: true}
+  # context: a scope (environment) or a use (preference context)
+  - {q: "Which Postgres version does Inventory DB use in production?", type: context,
+     expect: "13"}
+  - {q: "Which Postgres version does Inventory DB use in staging?", type: context,
+     expect: "16"}
+  - {q: "What does Meera prefer for scripting?", type: context, expect: Python}
+  - {q: "What does Meera prefer for systems programming?", type: context, expect: Rust}
+  - {q: "Which Postgres version is used in production?", type: context, expect: "13"}
+  - {q: "What does Meera prefer for web development?", type: context, abstain: true}
+  # profile: everything about one subject
+  - {q: "Tell me everything about Meera.", type: profile,
+     expect_all: [Hyderabad, Infosys, Tamil]}
+  - {q: "What do we know about Kabir?", type: profile, expect_all: [Noida, Platform/Search]}
+  - {q: "Give me a summary of Server K.", type: profile, expect_all: ["3.12", pydantic]}
+  # no_memory: nothing stored answers it
+  - {q: "What is Server K's favourite colour?", type: no_memory, abstain: true}
+  - {q: "Which message queue does Server K use?", type: no_memory, abstain: true}
+  - {q: "Who is the prime minister of Japan?", type: no_memory, abstain: true}
+  - {q: "How tall is Mount Everest?", type: no_memory, abstain: true}
+  - {q: "Does Meera have a pet?", type: no_memory, abstain: true}
+  - {q: "What Node version does Server K use?", type: no_memory, abstain: true}
+  - {q: "Where was Kabir born?", type: no_memory, abstain: true}

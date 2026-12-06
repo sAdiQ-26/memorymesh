@@ -86,6 +86,7 @@ h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: v
 .note.rejected { border-color: var(--rejected); background: #fbeeee; }
 .note.ok { border-color: var(--active); background: #edf8f1; }
 .note.bad { border-color: var(--rejected); background: #fbeeee; }
+.meta.evidence { font-style: italic; margin-top: 4px; }
 table { width: 100%; border-collapse: collapse; font-size: 12px; }
 th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line);
          vertical-align: top; }

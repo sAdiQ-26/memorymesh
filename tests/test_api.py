@@ -351,3 +351,15 @@ def test_recheck_dependencies_endpoint(client):
     changes = client.post("/dependencies/recheck").json()     # API clock: 2025-09-01
     assert [c["action"] for c in changes] == ["MARK_STALE"]
     assert client.post("/dependencies/recheck").json() == []
+
+
+def test_query_abstains_with_a_reason_instead_of_guessing(client, canonical):
+    response = client.get("/query", params={"q": "Who won the World Cup?"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["abstained"] is True and body["answers"] == []
+    assert body["question_type"] == "search" and "below the floor" in body["abstain_reason"]
+    found = client.get("/query", params={"q": "What Python version does Server A use?"}).json()
+    assert found["abstained"] is False and found["question_type"] == "specific"
+    evidence = found["answers"][0]["answer"]["evidence"]
+    assert evidence[0]["quote"] == "Server A migrated to Python 3.12."

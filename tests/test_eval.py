@@ -72,3 +72,16 @@ def test_report_lists_mismatches(outcomes):
     report = markdown_report(outcomes)
     assert "| core | 27 | 60 | 59 | 0.98 |" in report
     assert "Mismatches (12):" in report
+
+
+def test_retrieval_validation_set_matches_the_published_table():
+    """eval/README.md reports this; the floor was tuned on this split only."""
+    from eval.questions import run, summary
+    from memorymesh.retrieval.ranking import RELEVANCE_FLOOR
+
+    assert RELEVANCE_FLOOR == 0.65
+    assert summary(run("dev", RELEVANCE_FLOOR)) == {
+        "correct": 33, "total": 33, "wrong_answers": 0, "false_abstentions": 0,
+        "missed_abstentions": 0}
+    # Before item 4 (no floor, constraints dropped): 25/33, 8 wrong answers.
+    assert summary(run("dev", 0.0))["correct"] == 28   # constraints kept, no floor

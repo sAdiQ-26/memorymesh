@@ -102,16 +102,20 @@ class MemoryTools:
                 "claim_id": top.claim_id if top else None,
                 "confidence": round(top.confidence, 3) if top else None,
                 "contested": bool(answer.open_conflicts),
+                "uncertainty": answer.uncertainty,
+                "evidence": [f"{e.source}: {e.quote}" for e in top.evidence] if top else [],
             })
         history = [f"{h.value} [{fmt(h.valid_from)} to {fmt(h.valid_to)}) {h.status}"
                    for h in response.history]
-        if answers:
-            text = " ".join(a["text"] for a in answers)
+        if response.abstained:
+            text = "Nothing in memory answers that."
         elif history:
             text = "History: " + "; ".join(history)
         else:
-            text = "Nothing in memory answers that."
-        return {"answers": answers, "history": history, "text": text}
+            text = " ".join(a["text"] for a in answers if a["found"])
+        return {"answers": answers, "history": history, "text": text,
+                "abstained": response.abstained, "reason": response.abstain_reason,
+                "question_type": response.question_type}
 
     def explain(self, claim_id: int) -> dict:
         """Provenance and decision history of one claim."""

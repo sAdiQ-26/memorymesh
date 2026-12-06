@@ -250,10 +250,25 @@ Versions are compared at the precision of the required value: 3.11.4 satisfies `
 - `profile(subject)`: one answer per predicate. `history(subject, predicate)`: every claim
   including superseded, rejected and retracted ones.
 - `ask(question)`: `retrieval/nl_parser.py` finds the subject (known entity names and
-  aliases), the predicate (registry keywords), a scope ("in staging"), one date, and
-  whether it is a belief question ("believe", "knew", "thought": the date becomes record
-  time) or a history question. If no entity is named it falls back to a similarity search
-  over current claims.
+  aliases; first person means `user`), the predicate (registry keywords), a scope ("in
+  staging"; for `prefers`, a use: "prefer for backend"), one date, whether it is a
+  belief question ("believe", "knew", "thought": the date becomes record time) or a
+  history question, and the content words left over. Every path keeps every constraint
+  it parsed (v2, item 4):
+
+  | Parsed | Path | `question_type` |
+  |---|---|---|
+  | subject + predicate | `get` | specific, or context / historical when a scope or date is given |
+  | predicate only | `get` for every subject with that predicate | same |
+  | subject only, no content words ("Tell me about Rita") | `profile` | profile |
+  | anything else | search by content words, limited to the subject, scope and time | search |
+
+  The search keeps only claims whose relevance reaches `RELEVANCE_FLOOR` (0.65).
+  Relevance is word coverage: for each content word of the question, the best cosine
+  similarity to any word of the claim (subject, predicate and its keywords, value,
+  scope), averaged over the question's words. When nothing is found, the response has
+  `abstained: true` and an `abstain_reason`; if the embedder raises, the search abstains
+  with "Search is unavailable" instead of failing the request.
 
 **Ranking**
 
@@ -261,12 +276,15 @@ Versions are compared at the precision of the required value: 3.11.4 satisfies `
 
 | Factor | Value |
 |---|---|
-| relevance | 1.0 for structured lookups; cosine similarity in the search fallback |
+| relevance | 1.0 for structured lookups; word coverage (above) in the search, never below the floor |
 | context match | 1.0 same scope; 0.9 scoped claim for an unscoped question; 0.6 general claim for a scoped question; 0 (excluded) for a different scope |
 | recency | 0.5 + 0.5 × 0.5^(age in days / 365), from `valid_from` |
 
 Every answer carries: value, status, validity window, effective and stored confidence,
-sources, open conflicts, rejected challengers and the stale flag with its reason.
+sources, the supporting statements (`evidence`: source, quote, hedged, extraction method),
+open conflicts, rejected challengers, the stale flag with its reason, and `uncertainty`:
+the reasons the top answer may be wrong (an open conflict, stale, effective confidence
+under 0.70, or only hedged evidence). An empty list means none is known.
 
 ## 8. Extraction and embeddings
 
@@ -393,3 +411,17 @@ behaviour correct.
     matching claim at the statement's date would assert it held until then. When a
     matching claim exists (at any time), rule 1 logs `negation_not_applied` with the
     conflict and changes nothing; with no matching claim it logs "nothing to close".
+44. **Retrieval abstains rather than guess** (v2, item 4). A question about a known
+    subject that asks for something not stored ("Server A's favourite opera") is
+    searched within that subject's claims and abstains below the floor; it no longer
+    returns the whole profile. Only a question with no content words gets the profile.
+45. **Relevance is word coverage, not whole-text cosine.** With the lexical hashing
+    embedder, comparing a one-word question with a long claim description scored the
+    true match "bengaluru" at 0.16 and the unrelated "won world cup" at 0.31 on the
+    validation set, so no floor separated them. Word-to-word coverage scores true
+    matches 1.0 and the unrelated questions at most 0.25 there.
+46. **The floor is tuned on a validation set and checked once on a test set.** Both are
+    in `eval/` with separate memories; the choice rule (midpoint of the widest band of
+    best validation accuracy) was fixed before the sweep. See `eval/README.md`.
+47. **"Low confidence" in `uncertainty` reuses `ESTABLISHED_CONFIDENCE` (0.70)** from the
+    rule engine instead of a new threshold.

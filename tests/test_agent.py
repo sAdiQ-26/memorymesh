@@ -74,3 +74,14 @@ def test_scripted_demo_shows_the_answer_changing():
     assert answers[3].startswith("Answer: 3.12") and "Rejected: 1" in answers[3]
     alice = dict(transcript)["Where is Alice's office?"]
     assert "contested" in alice and "Munich" in alice
+
+
+def test_recall_abstains_with_a_reason(tools):
+    tools.remember("Server A uses Python 3.10.", "ops wiki", "document", "2025-01-15")
+    result = tools.recall("Who won the World Cup?")
+    assert result["abstained"] is True and result["answers"] == []
+    assert result["text"] == "Nothing in memory answers that."
+    assert "below the floor" in result["reason"]
+    found = tools.recall("What Python version does Server A use?")
+    assert found["abstained"] is False
+    assert found["answers"][0]["evidence"] == ["ops wiki: Server A uses Python 3.10."]

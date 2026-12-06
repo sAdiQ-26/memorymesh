@@ -1,0 +1,69 @@
+# Retrieval VALIDATION set (v2, item 4). The relevance floor is tuned on this file only.
+# The test set, eval/questions_test.yaml, has its own memory and is run once at the end.
+#
+# expect:      the top answer's value (the first answer when several subjects match)
+# expect_all:  every listed value appears among the answers (profiles, multi-valued facts)
+# history:     the values of a history question, oldest first
+# abstain:     the system should say it has no memory that answers the question
+now: 2025-09-01
+memory:
+  - ["Server B uses Python 3.9.", ops wiki, 2024-01-10]
+  - ["Server B migrated to Python 3.11.", deploy log, 2025-03-01]
+  - ["Server B supports legacy-auth-lib.", ops wiki, 2024-02-01]
+  - ["Payments DB runs Postgres 14 in production.", ops wiki, 2024-04-01]
+  - ["Payments DB runs Postgres 15 in staging.", ops wiki, 2024-04-01]
+  - ["Gateway runs Node 18.", ops wiki, 2024-05-01]
+  - ["Rita lives in Delhi.", hr system, 2024-01-01]
+  - ["Rita moved to Bengaluru.", hr system, 2025-02-01]
+  - ["Rita prefers Python for data work.", chat, 2024-01-01]
+  - ["Rita prefers Go for backend services.", chat, 2024-06-01]
+  - ["Rita works at Flipkart.", hr system, 2024-01-01]
+  - ["Rita speaks Hindi and English.", hr system, 2024-01-01]
+  - ["Arjun's office is in Pune.", office directory, 2024-03-01]
+  - ["Arjun works on the Payments team in Engineering.", hr system, 2024-03-01]
+questions:
+  # specific
+  - {q: "What Python version does Server B use?", type: specific, expect: "3.11"}
+  - {q: "Where does Rita live?", type: specific, expect: Bengaluru}
+  - {q: "Which company does Rita work for?", type: specific, expect: Flipkart}
+  - {q: "Where is Arjun's office?", type: specific, expect: Pune}
+  - {q: "Which languages does Rita speak?", type: specific, expect_all: [Hindi, English]}
+  - {q: "What Node version does Gateway run?", type: specific, expect: "18"}
+  - {q: "Which team is Arjun on?", type: specific, expect: Engineering/Payments}
+  - {q: "Is anything using legacy-auth-lib?", type: specific, expect: legacy-auth-lib}
+  - {q: "Who is in Bengaluru?", type: specific, expect: Bengaluru}
+  - {q: "Anything about Flipkart?", type: specific, expect: Flipkart}
+  # historical
+  - {q: "What Python version did Server B use in June 2024?", type: historical,
+     expect: "3.9"}
+  - {q: "Where did Rita live in March 2024?", type: historical, expect: Delhi}
+  - {q: "Which Python version was in use in June 2024?", type: historical, expect: "3.9"}
+  - {q: "Show the history of Rita's residence", type: historical,
+     history: [Delhi, Bengaluru]}
+  - {q: "What did the system believe on February 15 2025 about Server B's Python version?",
+     type: historical, expect: "3.9"}
+  - {q: "Which Node version did Gateway run in January 2024?", type: historical,
+     abstain: true}
+  # context
+  - {q: "Which Postgres version does Payments DB run in staging?", type: context,
+     expect: "15"}
+  - {q: "Which Postgres version does Payments DB run in production?", type: context,
+     expect: "14"}
+  - {q: "What does Rita prefer for backend?", type: context, expect: Go}
+  - {q: "What does Rita prefer for data work?", type: context, expect: Python}
+  - {q: "Which Postgres version runs in staging?", type: context, expect: "15"}
+  - {q: "What does Rita prefer for frontend?", type: context, abstain: true}
+  # profile
+  - {q: "Tell me about Rita.", type: profile, expect_all: [Bengaluru, Flipkart, Hindi]}
+  - {q: "What do you know about Server B?", type: profile,
+     expect_all: ["3.11", legacy-auth-lib]}
+  - {q: "Everything about Arjun", type: profile, expect_all: [Pune, Engineering/Payments]}
+  # no_memory
+  - {q: "What is Server B's favourite opera?", type: no_memory, abstain: true}
+  - {q: "Which cache does Server B use?", type: no_memory, abstain: true}
+  - {q: "Who won the World Cup?", type: no_memory, abstain: true}
+  - {q: "What is the capital of France?", type: no_memory, abstain: true}
+  - {q: "Does Rita own a car?", type: no_memory, abstain: true}
+  - {q: "What Node version does Server B run?", type: no_memory, abstain: true}
+  - {q: "Where was Arjun born?", type: no_memory, abstain: true}
+  - {q: "Which Postgres version does Gateway use?", type: no_memory, abstain: true}
