@@ -45,6 +45,9 @@ class ExtractedClaim:
     # It is never stored as a positive fact; the pipeline turns it into an END decision.
     # object_value "" means "whatever the current value is" ("doesn't use Postgres").
     negated: bool = False
+    # never: a negation that says the fact never held at all ("has never lived in Pune"),
+    # so it cannot be the end of a claim that says it did.
+    never: bool = False
     method: str = "rule"   # rule | llm | fallback (rule-based, after the LLM found nothing)
     span_start: int | None = None   # character offsets in the ingested text
     span_end: int | None = None

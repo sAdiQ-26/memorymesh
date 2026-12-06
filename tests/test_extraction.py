@@ -341,3 +341,85 @@ def test_extraction_method_is_labelled_rule_llm_or_fallback():
         "Server A uses Python 3.10.")
     assert claim.method == "fallback"
 
+
+
+# --- first person, subject and value checks (v2, item 3 follow-up) ----------------------
+
+@pytest.mark.parametrize("text, predicate, value", [
+    ("I live in Pune.", "lives_in", "Pune"),
+    ("I'm based in Goa.", "lives_in", "Goa"),
+    ("I've moved to Mysuru.", "lives_in", "Mysuru"),
+    ("I work at Zoho.", "works_at", "Zoho"),
+    ("I am working for Infosys.", "works_at", "Infosys"),
+    ("My office is in Kochi.", "office_location", "Kochi"),
+    ("I prefer Go for scripting.", "prefers", "Go"),
+    ("In 2020 I worked at Wipro.", "works_at", "Wipro"),
+])
+def test_first_person_is_the_user_entity(text, predicate, value):
+    claim = one(text, datetime(2026, 12, 1))
+    assert (claim.subject, claim.subject_type, claim.predicate, claim.object_value) == (
+        "user", "person", predicate, value)
+
+
+def test_first_person_agent_still_names_the_thing_changed():
+    claim = one("I upgraded Server N to Postgres 17.")
+    assert (claim.subject, claim.object_value) == ("Server N", "17")
+
+
+@pytest.mark.parametrize("text, subject", [
+    ("Server I runs Python 3.8.", "Server I"),           # a letter name, not a pronoun
+    ("The user service runs Python 3.11.", "user service"),  # not first person
+    ("IT team works from the Pune office.", "IT team"),  # "IT" is not "it"
+])
+def test_names_that_look_like_pronouns_are_kept(text, subject):
+    assert one(text).subject == subject
+
+
+@pytest.mark.parametrize("text", [
+    "Back in 2020 I worked at Zoho.",          # a date phrase before the subject
+    "I honestly like green tea.",              # a word between "I" and the verb
+    "I'm Ravi, I work at Zoho.",               # two clauses read as one subject
+    "Got a call from Zoho and joined them.",   # no subject at all
+    "Asha, the new hire, moved to Pune.",     # a comma inside the subject
+])
+def test_words_before_the_verb_that_are_not_a_name_are_not_stored(text):
+    [segment] = extractor.extract_segments(text)
+    assert segment.claims == []
+    assert segment.problem == "unparsed"
+    assert "is not a name" in segment.detail
+
+
+def test_a_pronoun_value_is_not_stored():
+    [segment] = extractor.extract_segments("Zoya joined them.")
+    assert segment.claims == [] and "does not say what it refers to" in segment.detail
+
+
+def test_a_team_value_that_is_not_clean_is_not_stored():
+    [segment] = extractor.extract_segments("Mia is now part of the Data team within Research.")
+    assert segment.claims == [] and "could not be read cleanly" in segment.detail
+    # The same fact in a shape the team pattern reads cleanly is still understood.
+    claim = one("Mia works on the Data team in Research.")
+    assert (claim.predicate, claim.object_value) == ("works_in", "Research/Data")
+
+
+def test_a_clause_that_was_understood_is_kept_when_the_next_one_is_not():
+    segments = extractor.extract_segments("Priya lives in Delhi and I honestly like tea.")
+    assert [(c.subject, c.object_value) for c in segments[0].claims] == [("Priya", "Delhi")]
+    assert segments[1].claims == [] and "is not a name" in segments[1].detail
+
+
+@pytest.mark.parametrize("text, subject, predicate, value", [
+    ("Kiran has never worked at Infosys.", "Kiran", "works_at", "Infosys"),
+    ("Server A has never used Python 3.9.", "Server A", "uses_python_version", "3.9"),
+    ("Server B never ran Node 16.", "Server B", "uses_node_version", "16"),
+    ("I've never lived in Chennai.", "user", "lives_in", "Chennai"),
+])
+def test_never_is_a_negation_that_says_the_fact_never_held(text, subject, predicate, value):
+    claim = one(text, datetime(2026, 12, 1))
+    assert (claim.subject, claim.predicate, claim.object_value) == (subject, predicate, value)
+    assert claim.negated is True and claim.never is True
+
+
+def test_other_negations_are_not_never():
+    claim = one("Kiran no longer works at Infosys.")
+    assert claim.negated is True and claim.never is False

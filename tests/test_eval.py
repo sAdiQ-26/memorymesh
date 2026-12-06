@@ -60,7 +60,12 @@ def test_paraphrase_results_match_the_published_table(outcomes):
     paraphrase = [o for o in outcomes if o.split == "paraphrase"]
     assert len(paraphrase) == 26
     assert sum(o.expected == o.actual for o in paraphrase) == 15   # 13 before item 3
-    assert sum(o.actual == "UNPARSED" for o in paraphrase) == 7    # 10 before item 3
+    # 10 before item 3, 7 after it, 8 after the item 3 follow-up: "Leo is now part of
+    # the Platform team within Engineering." stored a garbled team value; it is now
+    # reported as not understood instead.
+    assert sum(o.actual == "UNPARSED" for o in paraphrase) == 8
+    leo = [o for o in paraphrase if o.sequence == "para-now-part-of-team" and o.step == 2]
+    assert [(o.expected, o.actual) for o in leo] == [("REFINE", "UNPARSED")]
 
 
 def test_report_lists_mismatches(outcomes):

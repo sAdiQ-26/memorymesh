@@ -44,6 +44,18 @@ def end_negated_claim(ctx: RuleContext) -> Decision | None:
         return None
     at = c.valid_from
     denied = f"'{c.value}'" if c.value else "any value"
+    if c.never:
+        # "has never lived in Pune" against a claim that says otherwise. Closing that
+        # claim would say it held until this date, which the statement denies.
+        denied_claims = [t for t in ctx.slot
+                         if not c.value or ctx.relation(t) == ValueRelation.SAME]
+        if denied_claims:
+            return Decision(
+                Action.END, NOT_APPLIED_RULE,
+                f"negation not applied to {_describe(denied_claims)}: the statement says "
+                f"{denied} never held for {c.subject_name}; closing the claim would say it "
+                f"held until {fmt(at)}, so the conflict needs review; nothing was changed",
+                [t.id for t in denied_claims])
     holding = [t for t in ctx.slot if contains(t.valid_from, t.valid_to, at)
                and (not c.value or ctx.relation(t) == ValueRelation.SAME)]
     closable = [t for t in holding if t.valid_from < at]

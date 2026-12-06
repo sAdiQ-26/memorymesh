@@ -206,3 +206,39 @@ def test_evidence_records_method_hedge_and_source_span(pipeline):
         assert 0 <= evidence.span_start < evidence.span_end <= len(text)
     assert "Rita lives in Pune" in text[rows[2][1].span_start:rows[2][1].span_end]
     assert [r.method for r in results] == ["rule", "rule", "rule"]
+
+
+# --- "never" and first person (v2, item 3 follow-up) ---------------------------------
+
+def test_never_with_nothing_to_close_stores_nothing(ingest, session):
+    result = ingest("I've never lived in Chennai.", "wiki", "2025-06-01")
+    assert result.decision.rule == "negation_nothing_to_close"
+    assert result.claim is None
+    assert count(session, Claim) == 0  # not stored as "user lives in Chennai"
+
+
+def test_never_does_not_close_a_claim_that_says_it_held(ingest, timeline):
+    """Closing it would say it held until today, which "never" denies: logged instead."""
+    ingest("Kiran works at Infosys.", "hr", "2025-01-01")
+    result = ingest("Kiran has never worked at Infosys.", "hr", "2025-06-01")
+    assert result.decision.action == "END"
+    assert result.decision.rule == "negation_not_applied"
+    assert "never held" in result.decision.reason
+    assert result.outcome == "rejected"
+    assert timeline("Kiran", "works_at") == [("Infosys", "2025-01-01", "now", "active")]
+
+
+def test_never_is_checked_against_a_past_claim_too(ingest, timeline):
+    ingest("Kiran works at Infosys.", "hr", "2025-01-01")
+    ingest("Kiran no longer works at Infosys.", "hr", "2025-03-01")
+    result = ingest("Kiran has never worked at Infosys.", "hr", "2025-06-01")
+    assert result.decision.rule == "negation_not_applied"
+    assert timeline("Kiran", "works_at") == [("Infosys", "2025-01-01", "2025-03-01", "active")]
+
+
+def test_first_person_statements_share_one_user_entity(ingest):
+    first = ingest("I live in Pune.", "wiki", "2025-01-01")
+    second = ingest("I moved to Mumbai.", "wiki", "2025-06-01")
+    assert first.claim.subject.canonical_name == "user"
+    assert second.claim.subject_entity_id == first.claim.subject_entity_id
+    assert second.decision.action == "SUPERSEDE"

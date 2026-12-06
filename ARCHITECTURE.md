@@ -103,7 +103,7 @@ tried in this order and the first one that returns a decision wins.
 
 | # | Rule | Fires when | Action |
 |---|---|---|---|
-| 1 | `end_negated_claim` | The statement is negated ("no longer uses 3.9", "left Flipkart"). It closes the believed slot claim it denies at the statement's date; with nothing to close it logs `negation_nothing_to_close`; hedged against a firm claim, too weak (`REJECT_RATIO`), or about a timeless fact it logs `negation_not_applied`. A negation is never stored as a claim | END |
+| 1 | `end_negated_claim` | The statement is negated ("no longer uses 3.9", "left Flipkart"). It closes the believed slot claim it denies at the statement's date; with nothing to close it logs `negation_nothing_to_close`; hedged against a firm claim, too weak (`REJECT_RATIO`), or about a timeless fact, or a "never" statement against a claim that says it held (Decision 43), it logs `negation_not_applied`. A negation is never stored as a claim | END |
 | 2 | `reject_invalid_interval` | The window ends on or before it starts | REJECT |
 | 3 | `reject_predates_entity` | Dated before the subject's `exists_from` | REJECT |
 | 4 | `corroborate_same_value` | A believed claim in the slot, valid at that time, has the same value | CORROBORATE |
@@ -379,3 +379,17 @@ behaviour correct.
     slot to the commit, for ingestion, resolution, entity upserts, recheck and the demo.
     Without it, concurrent requests for a new entity both tried to create it. This does
     not cover several worker processes; run one.
+41. **First person is one entity, `user`** (v2, D7). "I", "I'm", "I've", "my" and "me" at
+    the start of a clause become the subject `user`. Sources have no speaker field, so
+    every first-person statement maps to the same `user` entity whatever the source.
+42. **A subject must be a name.** The rule-based extractor takes the words before the
+    verb as the subject. If they contain a comma, a pronoun, a verb or conjunction
+    ("has", "never", "and"), or a date phrase ("in 2019"), the clause is reported as not
+    understood instead of creating an entity such as "Back in 2019 I". The same goes for a
+    pronoun value ("joined them") and a team value with a unit word or "within" inside it
+    ("Platform team within Engineering").
+43. **"Never" does not end a claim.** "Kiran has never worked at Infosys" is a negation,
+    so it is never stored. Unlike "no longer", it says the fact never held, so closing a
+    matching claim at the statement's date would assert it held until then. When a
+    matching claim exists (at any time), rule 1 logs `negation_not_applied` with the
+    conflict and changes nothing; with no matching claim it logs "nothing to close".

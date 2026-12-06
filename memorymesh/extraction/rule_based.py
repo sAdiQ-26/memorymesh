@@ -7,19 +7,24 @@ For each sentence:
    the clause before it. Each clause is one segment.
 2. Read markers off each clause, leaving a plain present-tense core:
    - hedges ("maybe", "I think", "probably", "might be"): hedged, lower confidence;
-   - negation ("no longer", "doesn't", "not ... anymore", "stopped", "left"): negated;
+   - negation ("no longer", "doesn't", "not ... anymore", "stopped", "left", "never"):
+     negated; "never" also says the fact never held at all;
    - past ("previously", "used to", "lived", "worked"): the fact had ended by the
      date of the statement;
    - side information: dependency conditions ("(requires Python <= 3.11)"), dates
      ("in April 2025", "last month", "three weeks ago") and scopes ("in staging").
+   - first person ("I", "I'm", "I've", "my", "me") at the start of a clause: the subject
+     is the single entity "user".
 3. Match the core against an ordered list of patterns, grouped by kind of fact:
    versions, libraries, residence and offices, employment, preferences, teams,
    languages, birthplace, and "X's attribute is value".
 
 The patterns are written per kind of fact and family of verbs, not per example
-sentence. A clause that matches none of them, or whose subject is a pronoun with
-nothing to refer to ("She moved to Pune": who?), yields no claims; `extract_segments`
-says which and why, and the pipeline records each such clause as UNPARSED.
+sentence. A clause yields no claims when it matches none of them, when its subject is a
+pronoun with nothing to refer to ("She moved to Pune": who?), when the words before the
+verb are not a name ("Back in 2019 I", "Kiran has never"), or when the value cannot be
+read cleanly ("Platform team within Engineering"). `extract_segments` says which and
+why, and the pipeline records each such clause as UNPARSED or AMBIGUOUS.
 """
 
 from __future__ import annotations
@@ -78,10 +83,17 @@ MODAL_VERB_RE = re.compile(r"\s+(?:might|may|could)\s+(?P<verb>[a-z]+)\b")
 
 NO_LONGER_RE = re.compile(r"\s+no\s+longer\s+", re.I)
 ANYMORE_RE = re.compile(r",?\s+any\s?(?:more|longer)$", re.I)
-NOT_BE_RE = re.compile(r"\s+(?:(?:is|are|was)\s+not|isn['’]t|aren['’]t|wasn['’]t)\s+", re.I)
+NOT_BE_RE = re.compile(
+    r"(?:\s+(?:(?:is|are|was|am)\s+not|isn['’]t|aren['’]t|wasn['’]t)|['’]m\s+not)\s+", re.I)
 DO_NOT_RE = re.compile(
     r"\s+(?:does\s+not|do\s+not|did\s+not|doesn['’]t|don['’]t|didn['’]t)\s+(?P<verb>[a-z]+)\b",
     re.I)
+# "has never lived in", "never worked at", "I've never used": the fact never held.
+NEVER_RE = re.compile(
+    r"(?:['’]ve|\s+(?:has|have|had))?\s+never\s+(?P<verb>[a-z]+)\b", re.I)
+NEVER_VERBS = {"been": "is", "used": "uses", "run": "runs", "ran": "runs",
+               "preferred": "prefers", "liked": "likes", "spoken": "speaks",
+               "supported": "supports"}
 STOPPED_RE = re.compile(r"\s+(?:has\s+)?(?:stopped|quit)\s+(?P<verb>[a-z]+ing)\b", re.I)
 
 PAST_ADVERB_RE = re.compile(r"\s+(?:previously|formerly|earlier)(?=\s)", re.I)
@@ -142,6 +154,30 @@ PRONOUN_RE = re.compile(
     r"(?:he|she|they|it|him|her|them|this|that|these|those|we|i|you|someone|somebody)", re.I)
 LEADING_PRONOUN_RE = re.compile(r"^(?:he|she|they|it)\s+", re.I)
 
+# First person at the start of a clause is about the speaker: one entity, "user".
+USER = "user"
+FIRST_PERSON_RE = re.compile(
+    r"^(?:(?P<be>i['’]m|i\s+am)|(?P<has>i['’]ve|i\s+have)|(?P<would>i['’]d)|(?P<my>my)"
+    r"|(?P<i>i|me))\s+(?P<rest>.+)$", re.I)
+# Base-form verbs the patterns know, turned into third person after "I": "I live in".
+FIRST_PERSON_VERBS = {"live", "reside", "stay", "work", "prefer", "like", "love", "enjoy",
+                      "favour", "favor", "use", "run", "speak", "support", "host"}
+
+# Words that never belong in a subject. When one is there, the pattern took in part of
+# the sentence as the name: "I'm Ravi, I", "Kiran has never", "Got a call from Zoho and".
+SUBJECT_NOISE_RE = re.compile(
+    r",|\b(?:[Mm]e|[Mm]y|[Ww]e|[Uu]s|[Oo]ur|[Yy]ou|[Yy]our|[Hh]e|[Hh]is|[Ss]he|[Hh]er"
+    r"|[Tt]hey|[Tt]hem|[Tt]heir|[Ii]ts?)\b"
+    r"|\b(?i:and|or|but|so|because|then|also|really|never|not|got|get|gets|had|have|has"
+    r"|was|were|am|is|are|been|did|does|do|will|would|can|could|should|might|must"
+    r"|ago|yesterday|today|tomorrow)\b"
+    r"|\b(?i:in|since|during|from|until|by)\s+(?:19|20)\d\d\b")
+# A team or department value that still has a unit word inside it, or a "within"
+# phrase, was not read cleanly: "Platform team within Engineering".
+UNCLEAR_UNIT_RE = re.compile(
+    r"\S\s+(?:department|dept|team|org|organisation|organization|division|group|squad)"
+    r"\s+\S|\b(?:within|under|inside)\b", re.I)
+
 # --- patterns, by kind of fact ---------------------------------------------------------
 
 # Verbs that describe a bounded past episode ("briefly ran X in April").
@@ -158,7 +194,7 @@ VERSION_SWITCH_RE = re.compile(
     rf"\s+from\s+{_PRODUCT}\s*v?\d+(?:\.\d+)*\s+to\s+(?:(?:{_PRODUCT_WORDS})\s*)?{_VER}$", re.I)
 # "We upgraded Server N to Postgres 17": the thing upgraded is the subject.
 VERSION_AGENT_RE = re.compile(
-    rf"^(?:we|they|i|the\s+team|someone|ops|devops|admins?)\s+(?:have\s+|has\s+)?"
+    rf"^(?:we|they|i|user|the\s+team|someone|ops|devops|admins?)\s+(?:have\s+|has\s+)?"
     rf"(?:upgraded|migrated|moved|switched|updated|downgraded|rolled\s+back)\s+(?P<subj>.+?)"
     rf"\s+to\s+{_PRODUCT}\s*{_VER}$", re.I)
 # Only for negations: "doesn't use Postgres anymore" names no version.
@@ -273,6 +309,56 @@ def _use_context(use: str | None) -> dict[str, str]:
     return {"use": use} if use else {}
 
 
+def _first_person(core: str) -> tuple[str, bool]:
+    """'I live in Pune' -> 'user lives in Pune'; "I'm based in" -> 'user is based in'.
+
+    Also returns whether the clause was in the first person.
+    """
+    m = FIRST_PERSON_RE.match(core)
+    if not m:
+        return core, False
+    rest = m["rest"]
+    if m["be"]:
+        return f"{USER} is {rest}", True
+    if m["has"]:
+        return f"{USER} has {rest}", True
+    if m["would"]:
+        return f"{USER} would {rest}", True
+    if m["my"]:
+        return f"{USER}'s {rest}", True
+    verb, _, tail = rest.partition(" ")
+    if verb.lower() in FIRST_PERSON_VERBS:
+        verb = _present(verb)
+    return f"{USER} {verb} {tail}".strip(), True
+
+
+def _subject_problem(subject: str, first_person: bool = False) -> str | None:
+    """Why `subject` is not a name, or None. A bare pronoun is handled elsewhere.
+
+    In a first-person clause the subject is exactly "user": "user honestly" means a
+    word came between "I" and the verb that no pattern knows.
+    """
+    words = subject.split()
+    # "I" is a pronoun, except as a letter name after a system or org word ("Server I").
+    stray_i = any(w == "I" and not (i and (SYSTEM_WORDS.fullmatch(words[i - 1])
+                                           or ORG_WORDS.fullmatch(words[i - 1])))
+                  for i, w in enumerate(words))
+    extra = first_person and len(words) > 1 and words[0].lower() == USER
+    if stray_i or extra or SUBJECT_NOISE_RE.search(subject):
+        return (f"could not tell who or what this is about: '{subject}' is not a name "
+                "(the words before the verb include more than the subject)")
+    return None
+
+
+def _value_problem(predicate: str, value: str) -> str | None:
+    """Why `value` cannot be stored as it was read, or None."""
+    if PRONOUN_RE.fullmatch(value):
+        return f"the value '{value}' does not say what it refers to"
+    if predicate == "works_in" and UNCLEAR_UNIT_RE.search(value):
+        return f"the team or department '{value}' could not be read cleanly"
+    return None
+
+
 @dataclass
 class Match:
     subject: str
@@ -346,12 +432,14 @@ class RuleBasedExtractor:
                 clause = self._continue(piece, clause, previous, reference_time, sentence,
                                         hedged)
                 if not clause.claims and is_and and segments:
-                    # Not a clause of its own: the "and" was part of the previous one.
-                    last = segments.pop()
-                    merged_start = last.start - start
-                    clause = self._read_clause(sentence[merged_start:finish], reference_time,
+                    # Maybe not a clause of its own: the "and" was part of the previous
+                    # one. Never give up a clause that was understood for one that is not.
+                    merged_start = segments[-1].start - start
+                    merged = self._read_clause(sentence[merged_start:finish], reference_time,
                                                sentence, hedged)
-                    begin = merged_start
+                    if merged.claims or not segments[-1].claims:
+                        segments.pop()
+                        clause, begin = merged, merged_start
             # The first segment keeps a leading hedge ("Maybe ...") in its text and span,
             # so the evidence shows why the claim is uncertain.
             seg_start, seg_end = start + (0 if index == 0 else begin), start + finish
@@ -416,7 +504,7 @@ class RuleBasedExtractor:
         core = " " + clause.strip().rstrip(".!?").strip()
         core, found_hedge = self._strip_hedges(core)
         hedged = hedged or found_hedge
-        core, negated = self._strip_negation(core)
+        core, negated, never = self._strip_negation(core)
         core, past = self._strip_past(core)
 
         dependencies: list[DependencyCondition] = []
@@ -463,11 +551,17 @@ class RuleBasedExtractor:
             if region:
                 context["region"] = region["region"].lower()
                 core, changed = core[: region.start()] + core[region.end():], True
-        core = FILLER_RE.sub("", " " + core).strip(" ,")
+        core, first_person = _first_person(FILLER_RE.sub("", " " + core).strip(" ,"))
 
         matches = self._match(core, negated)
         if not matches:
             return Clause([])
+        for m in matches:
+            problem = (None if PRONOUN_RE.fullmatch(m.subject)
+                       else _subject_problem(m.subject, first_person))
+            problem = problem or _value_problem(m.predicate, m.value)
+            if problem:
+                return Clause([], UNPARSED, problem)
         factor = HEDGE_FACTOR if hedged else 1.0
         claims = []
         for m in matches:
@@ -479,7 +573,7 @@ class RuleBasedExtractor:
                 valid_from=valid_from, valid_to=valid_to,
                 extraction_confidence=round(m.confidence * factor, 4),
                 dependencies=list(dependencies), raw_text=raw_text, hedged=hedged,
-                negated=negated or m.negated, method="rule",
+                negated=negated or m.negated, never=never, method="rule",
             ))
         return Clause(claims)
 
@@ -496,8 +590,11 @@ class RuleBasedExtractor:
         return core, hedged or count > 0
 
     @staticmethod
-    def _strip_negation(core: str) -> tuple[str, bool]:
-        negated = False
+    def _strip_negation(core: str) -> tuple[str, bool, bool]:
+        """The core without negation words; negated; and whether it was "never"."""
+        core, never = NEVER_RE.subn(
+            lambda m: " " + NEVER_VERBS.get(m["verb"].lower(), m["verb"]), core)
+        negated = never > 0
         for pattern, replacement in (
             (NO_LONGER_RE, " "), (ANYMORE_RE, ""), (NOT_BE_RE, " is "),
             (DO_NOT_RE, lambda m: " " + _present(m["verb"])),
@@ -506,7 +603,7 @@ class RuleBasedExtractor:
         ):
             core, count = pattern.subn(replacement, core)
             negated = negated or count > 0
-        return core, negated
+        return core, negated, never > 0
 
     @staticmethod
     def _strip_past(core: str) -> tuple[str, bool]:

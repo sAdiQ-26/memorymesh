@@ -282,7 +282,7 @@ class IngestionPipeline:
             context_key=key, valid_from=valid_from, valid_to=item.valid_to or valid_to,
             strength=conf.evidence_strength(src.reliability, item.extraction_confidence),
             source_name=src.name, raw_text=item.raw_text or text,
-            hedged=item.hedged, negated=item.negated,
+            hedged=item.hedged, negated=item.negated, never=item.never,
         )
         if not item.negated:  # a negation never re-opens earlier rejected claims
             candidate.pooled_claim_ids, candidate.pooled_strength = self._pooled_support(

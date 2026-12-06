@@ -33,8 +33,11 @@ defined in `ARCHITECTURE.md`. A statement that produces no claim counts as `UNPA
 ## Results
 
 Measured on 7 December 2026 with the rule-based extractor, after v2 item 3 (paraphrase
-extraction, negation as END, hedged statements disputed). Before item 3 (commit
-`98830a4`) the numbers were core 60/60, paraphrase 13/26, all 73/86, 10 UNPARSED.
+extraction, negation as END, hedged statements disputed) and its follow-up (first person,
+subject and value checks, "never" as negation). Before item 3 (commit `98830a4`) the
+numbers were core 60/60, paraphrase 13/26, all 73/86, 10 UNPARSED. Item 3 itself
+(`ced330b`) gave the same correct counts as below with 7 UNPARSED and one wrong write;
+the follow-up turned that wrong write into an UNPARSED.
 
 | Split | Sequences | Statements | Correct | Accuracy |
 |---|---:|---:|---:|---:|
@@ -54,8 +57,8 @@ Per action, all statements:
 | REFINE | 3 | 2 | 2 | 1.00 | 0.67 |
 | REJECT | 6 | 6 | 6 | 1.00 | 1.00 |
 | RETROACTIVE_INSERT | 2 | 2 | 2 | 1.00 | 1.00 |
-| SUPERSEDE | 13 | 10 | 9 | 0.90 | 0.69 |
-| UNPARSED | 0 | 7 | 0 | 0.00 | n/a |
+| SUPERSEDE | 13 | 9 | 9 | 1.00 | 0.69 |
+| UNPARSED | 0 | 8 | 0 | 0.00 | n/a |
 
 The full per-split tables and the list of the 12 mismatches are printed by the runner.
 The runner scores the first decision of each statement.
@@ -77,13 +80,16 @@ The runner scores the first decision of each statement.
   the v2 plan), so it is not a clean held-out measure; the extraction rules were written
   against `eval/extraction_dev.yaml` instead, and the independent check is the held-out
   set run once (see the v2 report).
-- Seven statements still produce no claim ("Server P is on Python 3.10 these days",
+- Eight statements produce no claim ("Server P is on Python 3.10 these days",
   "Python 3.11 is what Server S runs", "Mia is fluent in Spanish", "Server U: Python
   3.12.", "has been running ... since", "switched over to", "is working from the Seville
-  office now").
-- **One new wrong write.** "Leo is now part of the Platform team within Engineering."
-  used to produce nothing; it now produces the malformed value "Platform team within
-  Engineering", which supersedes Leo's Engineering claim (labelled REFINE).
+  office now", and the Leo statement below).
+- **"Leo is now part of the Platform team within Engineering."** (labelled REFINE). Item
+  3 read it as the malformed team value "Platform team within Engineering", which
+  superseded Leo's Engineering claim: a wrong write. The follow-up rejects a team value
+  that still has a unit word or "within" inside it, so the statement is now reported as
+  not understood. It is still a miss, but nothing false is stored. No pattern was added
+  to make it pass.
 - "Server R no longer uses Python 3.9; it now runs 3.11." is scored END (first decision)
   against a SUPERSEDE label. The statement now gives two decisions, END on 3.9 and ADD of
   3.11 from the same date, so the final timeline is the labelled one; only the first
