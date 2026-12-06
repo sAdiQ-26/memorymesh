@@ -8,7 +8,8 @@ from sqlalchemy.orm import Session
 
 from memorymesh import __version__
 from memorymesh.api import serializers
-from memorymesh.api.deps import get_session
+from memorymesh.api.deps import get_session, get_workspace
+from memorymesh.api.workspace import Workspace
 from memorymesh.core.models import DecisionLog
 from memorymesh.core.predicates import REGISTRY
 from memorymesh.core.schemas import DecisionOut
@@ -54,12 +55,14 @@ def predicates() -> list[dict]:
 
 
 @router.get("/health")
-def health(request: Request) -> dict:
+def health(request: Request, workspace: Workspace = Depends(get_workspace)) -> dict:
+    """Runtime info for the workspace this request uses (the real one unless the
+    X-MemoryMesh-Workspace header says demo)."""
     state = request.app.state
     return {
-        "status": "ok", "version": __version__,
+        "status": "ok", "version": __version__, "workspace": workspace.name,
         "extractor": getattr(state.extractor, "name", type(state.extractor).__name__),
         "judge": type(state.judge).__name__ if state.judge else None,
-        "clock": {"simulated": isinstance(state.clock, FixedClock),
-                  "now": state.clock.now().isoformat()},
+        "clock": {"simulated": isinstance(workspace.clock, FixedClock),
+                  "now": workspace.clock.now().isoformat()},
     }

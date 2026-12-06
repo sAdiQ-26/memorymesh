@@ -9,3 +9,6 @@ __pycache__/
 .env.*
 !.env.example
 .claude/
+
+# Held-out extraction set: not committed until after its single run (item 3)
+eval/heldout_sadiq.jsonl

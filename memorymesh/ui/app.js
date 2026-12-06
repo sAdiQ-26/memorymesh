@@ -42,10 +42,14 @@ let travel = null;     // {subject, predicate, context, start} for the time slid
 const DAY = 86400000;
 const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10);
 
+// Which memory the page shows. "real" sends no header, and the server then always uses
+// the real workspace. Only after "Load demo scenario" does the page send the demo header.
+let workspace = "real";
+
 async function api(path, options = {}) {
-  const response = await fetch(path, {
-    headers: { "Content-Type": "application/json" }, ...options,
-  });
+  const headers = { "Content-Type": "application/json" };
+  if (workspace === "demo") headers["X-MemoryMesh-Workspace"] = "demo";
+  const response = await fetch(path, { ...options, headers });
   const body = await response.json().catch(() => null);
   if (!response.ok) {
     const detail = body && body.detail;
@@ -393,6 +397,11 @@ function renderDemo(report) {
 
 async function refresh() {
   const health = await api("/health");
+  const demo = health.workspace === "demo";
+  $("workspace").textContent = demo ? "Demo data (in memory)" : "Your data";
+  $("workspace").classList.toggle("demo", demo);
+  $("run-demo").classList.toggle("hidden", demo);
+  $("exit-demo").classList.toggle("hidden", !demo);
   clockNow = health.clock.now.slice(0, 10);
   $("clock").textContent = (health.clock.simulated ? "Simulated today: " : "Today: ") +
     clockNow;
@@ -434,23 +443,27 @@ $("show-sources").addEventListener("change", loadGraph);
 $("show-inactive").addEventListener("change", loadGraph);
 $("relayout").addEventListener("click", runLayout);
 
-$("run-demo").addEventListener("click", (event) => busy(event.target, async () => {
-  const report = await api("/demo/run", { method: "POST" });
-  travel = null;
-  $("time-travel").classList.add("hidden");
-  renderDemo(report);
-  await refresh();
-  showTab("demo");
-}));
-$("reset").addEventListener("click", (event) => busy(event.target, async () => {
-  if (!confirm("Delete everything in memory?")) return;
-  await api("/demo/reset", { method: "POST" });
+function clearPanels() {
   travel = null;
   $("time-travel").classList.add("hidden");
   $("ask-result").innerHTML = "";
   $("tab-detail").innerHTML = '<p class="hint">Click a claim or an entity in the graph.</p>';
   $("tab-demo").innerHTML = '<p class="hint">Load the demo scenario to see each statement ' +
     "and the decision it led to.</p>";
+}
+
+$("run-demo").addEventListener("click", (event) => busy(event.target, async () => {
+  const report = await api("/demo/run", { method: "POST" });   // demo workspace only
+  workspace = "demo";
+  clearPanels();
+  renderDemo(report);
+  await refresh();
+  showTab("demo");
+}));
+$("exit-demo").addEventListener("click", (event) => busy(event.target, async () => {
+  await api("/demo/reset", { method: "POST" });   // empties the demo workspace only
+  workspace = "real";
+  clearPanels();
   await refresh();
 }));
 

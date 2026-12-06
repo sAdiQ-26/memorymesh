@@ -13,10 +13,14 @@
       <span class="tagline">Conflict-aware memory for AI agents</span>
     </div>
     <div class="header-right">
+      <span id="workspace" class="badge" title="Which memory this page shows"></span>
       <span id="clock" class="badge" title="The time the system treats as now"></span>
       <span id="extractor" class="badge"></span>
-      <button id="run-demo" class="primary">Load demo scenario</button>
-      <button id="reset">Clear memory</button>
+      <button id="run-demo" class="primary"
+              title="Runs the demo in a separate in-memory workspace; your data is not touched">
+        Load demo scenario</button>
+      <button id="exit-demo" class="hidden"
+              title="Discard the demo workspace and go back to your data">Exit demo</button>
     </div>
   </header>
 

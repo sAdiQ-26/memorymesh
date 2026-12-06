@@ -260,20 +260,29 @@ def test_rules_and_predicates_are_introspectable(client):
     assert {"uses_python_version", "office_location", "works_in"} <= names
 
 
+DEMO = {"X-MemoryMesh-Workspace": "demo"}
+
+
 def test_demo_run_and_reset(client):
+    # Until v2 this test expected /demo/run to wipe the real database ("Server Z" gone).
+    # Correct behaviour: the demo runs in its own workspace and real data is kept.
     post(client, "Server Z uses Python 3.8.", WIKI, "2025-01-15T00:00:00")
     report = client.post("/demo/run").json()
     assert report["passed"] is True and report["checks_passed"] == report["checks_total"] > 0
-    names = [e["canonical_name"] for e in client.get("/entities").json()]
-    assert "Server A" in names and "Server Z" not in names  # the run starts from empty
-    assert client.get("/health").json()["clock"]["simulated"] is True
-    answer = client.get("/query", params={"q": "What Python version does Server A use?"}).json()
+    demo_names = [e["canonical_name"] for e in client.get("/entities", headers=DEMO).json()]
+    assert "Server A" in demo_names and "Server Z" not in demo_names  # demo starts empty
+    real_names = [e["canonical_name"] for e in client.get("/entities").json()]
+    assert real_names == ["Server Z"]                                 # real data kept
+    health = client.get("/health", headers=DEMO).json()
+    assert health["workspace"] == "demo" and health["clock"]["simulated"] is True
+    answer = client.get("/query", params={"q": "What Python version does Server A use?"},
+                        headers=DEMO).json()
     assert answer["answers"][0]["answer"]["value"] == "3.12"
 
-    assert client.post("/demo/reset").json() == {"status": "reset"}
-    assert client.get("/graph").json() == {"nodes": [], "edges": []}
-    assert client.get("/decisions").json() == []
-    assert client.get("/health").json()["clock"]["simulated"] is False
+    assert client.post("/demo/reset").json() == {"status": "reset", "workspace": "demo"}
+    assert client.get("/graph", headers=DEMO).json() == {"nodes": [], "edges": []}
+    assert client.get("/decisions", headers=DEMO).json() == []
+    assert [e["canonical_name"] for e in client.get("/entities").json()] == ["Server Z"]
 
 
 def test_ui_is_served(client):
