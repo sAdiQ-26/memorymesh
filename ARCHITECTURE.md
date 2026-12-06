@@ -46,7 +46,9 @@ Module map:
 | `graph/graph_store.py` | networkx view, lineage, dependents, Cytoscape export |
 | `retrieval/` | `QueryService`, natural-language parser, ranking, embeddings |
 | `api/` | FastAPI factory, routes, serializers |
+| `agent/` | `remember` / `recall` / `explain` tools, their JSON schemas, a chat loop |
 | `demo/` | Scenario and runner |
+| `eval/` (top level) | Labelled decision benchmark and its runner |
 
 ## 2. Data model
 

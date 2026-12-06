@@ -25,6 +25,8 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"   # first time only
 .venv/bin/python -m pytest -q            # all tests; must pass offline, no API keys
 .venv/bin/python -m pytest tests/test_conflict_engine.py -q
 .venv/bin/python -m memorymesh.demo      # demo report; exits 1 if an expectation fails
+.venv/bin/python -m eval.run             # decision benchmark (precision/recall per action)
+.venv/bin/python -m memorymesh.agent --demo   # scripted agent conversation over the tools
 .venv/bin/python -m memorymesh.api       # API + UI at http://127.0.0.1:8000 (docs at /docs)
 ```
 
@@ -38,11 +40,13 @@ Flow: `IngestionPipeline.ingest` → `Extractor.extract` → entity resolution �
 | To change... | Edit |
 |---|---|
 | What a decision is, in which order rules run | `memorymesh/engine/rules.py` (`RULES`) |
+| Opt-in auto-resolution policy | `rules.py` (`resolve_dominant_evidence`), applied in `pipeline.py` (`_auto_resolve`) |
+| Pooling of weak support from rejected claims | `pipeline.py` (`_pooled_support`, `_absorb_pooled`), judged by rule 7 |
 | What the rules can see | `memorymesh/engine/types.py` (`RuleContext`, `Candidate`, `Decision`) |
 | How a decision is written to the database | `memorymesh/engine/pipeline.py` (`_apply` and helpers) |
 | Timeline arithmetic (clip, split, resume) | `memorymesh/engine/temporal.py` (`plan_insertion`, pure) |
 | Confidence formulas | `memorymesh/engine/confidence.py` |
-| Staleness | `memorymesh/engine/dependencies.py` |
+| Staleness | `memorymesh/engine/dependencies.py` (`recheck_all` runs before every ingest) |
 | Predicates (cardinality, half-life, value type, query keywords) | `memorymesh/core/predicates.py` (`DEFAULT_SPECS`) |
 | Sentence patterns understood without an LLM | `memorymesh/extraction/rule_based.py` |
 | LLM extraction and the conflict judge | `memorymesh/extraction/llm.py`, selection in `extraction/__init__.py` |
@@ -54,10 +58,12 @@ Flow: `IngestionPipeline.ingest` → `Extractor.extract` → entity resolution �
 | Graph export | `memorymesh/graph/graph_store.py` |
 | UI | `memorymesh/ui/` (`index.html`, `app.js`, `style.css`; no build step) |
 | Demo | `memorymesh/demo/scenario.yaml`, runner in `memorymesh/demo/run.py` |
+| Agent tools (remember, recall, explain) and chat loop | `memorymesh/agent/tools.py`, `memorymesh/agent/chat.py` |
+| Benchmark cases and scoring | `eval/cases.yaml`, `eval/run.py`; numbers in `eval/README.md` |
 
 Tests mirror the modules: `test_extraction`, `test_temporal`, `test_conflict_engine`,
 `test_confidence`, `test_dependencies`, `test_retrieval`, `test_graph`, `test_api`,
-`test_models`, `test_demo_e2e`. Shared fixtures are in `tests/conftest.py`
+`test_models`, `test_demo_e2e`, `test_predicate_matching`, `test_agent`, `test_eval`. Shared fixtures are in `tests/conftest.py`
 (`ingest(text, source_key, when)` is the main one).
 
 ## Invariants. Do not break these.
@@ -104,6 +110,9 @@ Tests mirror the modules: `test_extraction`, `test_temporal`, `test_conflict_eng
   parser), and an extraction pattern if the rule-based extractor should understand it.
 - When you change demo behaviour: `tests/test_demo_e2e.py` asserts the final database
   state independently of `scenario.yaml`. Update both, deliberately.
+- When you change extraction or rules: `tests/test_eval.py` pins the benchmark numbers
+  published in `eval/README.md`. Re-run `python -m eval.run` and update both. Never edit
+  a label in `eval/cases.yaml` to match the output; a label says what is correct.
 - Keep the README section "What has and has not been verified" honest.
 
 ## Things that will surprise you
@@ -118,7 +127,19 @@ Tests mirror the modules: `test_extraction`, `test_temporal`, `test_conflict_eng
   `graph_store.display_status`.
 - A claim in a different scope never conflicts, even "no scope" next to "staging".
 - The hashing embedder is lexical. The 0.72 predicate-matching threshold was tuned for it
-  and has a thin margin; revisit it if you swap in real embeddings.
+  and has a thin margin (weakest true variant 0.741). Wrong products score up to 0.766
+  against `uses_node_version`; only the distinctive-word guard in
+  `PredicateRegistry.canonical` keeps them apart. `tests/test_predicate_matching.py` pins
+  the scores; re-measure if you swap in real embeddings.
+- Every ingest first re-checks all dependencies at its record time
+  (`DependencyManager.recheck_all`), so MARK_STALE rows can appear on an unrelated ingest
+  when a future-dated change's date has passed.
+- A rejected claim is never revived. When pooled support lets a value through, a new
+  claim is created with copies of the earlier evidence and `DERIVED_FROM` edges; the
+  rejected rows stay rejected. Claims retracted by hand are never pooled.
+- `MEMORYMESH_AUTO_RESOLVE=1` (or `IngestionPipeline(auto_resolve=True)`) turns on
+  automatic conflict resolution. It is off in tests and the demo unless a test enables it.
+- API write routes hold `app.state.write_lock` until commit. Any new write route must too.
 - `.env` files are not loaded automatically; variables must be in the process environment.
 - pytest prints one deprecation warning from Starlette's test client about `httpx`. It is
   harmless.

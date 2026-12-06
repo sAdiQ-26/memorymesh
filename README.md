@@ -30,22 +30,27 @@ reproducible and explained in an audit log.
 | Bitemporal queries | "What was true in March?" and "what did we believe in March?" are different questions with different answers. |
 | Late-arriving facts | "It briefly ran 3.11 in April", learned in July, is inserted into the past timeline. Arrival order does not change the final timeline. |
 | Context | Postgres 16 in staging and Postgres 14 in production coexist. |
-| Contradictions | Two credible sources that disagree about the same period are both kept, marked contested and penalised until someone resolves the conflict. |
-| Rejection | Hearsay against well-supported facts, and temporally impossible claims, are stored as rejected with a reason. |
+| Contradictions | Two credible sources that disagree about the same period are both kept, marked contested and penalised until someone resolves the conflict (or, opt-in, until one side's evidence clearly dominates). |
+| Rejection | Hearsay against well-supported facts, and temporally impossible claims, are stored as rejected with a reason. Enough independent weak sources saying the same thing pool their support and can contest a claim. |
 | Confidence | Source reliability × extraction confidence, combined across independent sources with noisy-OR, reduced by open contradictions, decayed over time when read. |
-| Dependencies | "Supports legacy-auth-lib (requires Python <= 3.11)" is flagged stale when Python moves to 3.12, and cleared if the condition holds again. |
+| Dependencies | "Supports legacy-auth-lib (requires Python <= 3.11)" is flagged stale when Python moves to 3.12, and cleared if the condition holds again. A change announced for a future date takes effect once that date arrives. |
 | Provenance | Every answer comes with its sources, validity window, confidence and open conflicts. Every change writes a decision-log row. |
+| Agent tools | `remember`, `recall`, `explain` with JSON tool schemas, and a chat loop that shows answers changing as memory learns. |
+| Measured | A labelled benchmark of 86 statements reports precision and recall per action (`eval/`). |
 
 ## Quick start
 
-Requires Python 3.12 or newer. No API keys, no network needed after installation.
+Requires Python 3.12 or newer (tested on 3.14 only). No API keys, no network needed after
+installation.
 
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 
 .venv/bin/python -m memorymesh.demo     # run the demo scenario, print the report
-.venv/bin/python -m pytest -q           # 209 tests, offline
+.venv/bin/python -m pytest -q           # 453 tests, offline
+.venv/bin/python -m eval.run            # decision benchmark: precision and recall per action
+.venv/bin/python -m memorymesh.agent --demo   # an agent's answers changing as memory learns
 .venv/bin/python -m memorymesh.api      # API + UI on http://127.0.0.1:8000
 ```
 
@@ -79,7 +84,9 @@ One static page (Cytoscape.js from a CDN, no build step), served by the API at `
   active, superseded, refined, contested, rejected, retracted, stale.
 - Click a claim for its provenance, decision history, and how the system's belief in it
   changed over time. Click an entity for everything recorded about it.
-- **Ask**: natural-language questions. **Conflicts**: resolve a contradiction by hand.
+- **Ask**: natural-language questions. After a question about one fact, a **time slider**
+  re-asks it at any date; "only what was known then" switches to what the system believed
+  on that date. **Conflicts**: resolve a contradiction by hand.
   **Decisions**: the audit log. **Add**: ingest a new statement. **Demo**: the step-by-step
   report.
 
@@ -95,6 +102,7 @@ The graph needs internet access once to load Cytoscape.js; everything else works
 | `GET /claims/{id}` | A claim with evidence, decisions, revisions, edges, dependencies |
 | `GET /entities`, `POST /entities` | List entities; declare one with aliases and an `exists_from` date |
 | `GET /entities/{id}/timeline` | Everything ever recorded about an entity |
+| `POST /dependencies/recheck` | Re-check dependencies now (for changes dated in the future) |
 | `GET /conflicts` | Contradictions (`status=open`, `resolved` or `all`) |
 | `POST /conflicts/{id}/resolve` | `keep_a`, `keep_b` or `keep_both` |
 | `GET /graph` | The memory graph as Cytoscape.js elements |
@@ -124,13 +132,26 @@ extractor, a local hashing embedder and a SQLite file (`memorymesh.db`).
 - `MEMORYMESH_JUDGE=llm` lets an LLM break ties on same-period contradictions. The rules
   still make every other decision.
 - `MEMORYMESH_DB_URL` points at another database.
+- `MEMORYMESH_AUTO_RESOLVE=1` turns on the `resolve_dominant_evidence` policy: a conflict
+  is settled when one side's support leads by at least 0.15. Off by default.
+
+After `POST /demo/run` (or **Load demo scenario**) the API clock is fixed at the
+scenario's date, 2025-09-01, for every client, so answers match the demo report. The
+header badge says "Simulated today". `POST /demo/reset` or a restart returns to the real
+clock. The API serialises writes with an in-process lock; run a single worker process.
 
 ## What has and has not been verified
 
-- Verified: the 209 tests and the demo run offline with no keys. The UI was loaded in a
-  browser with the demo scenario, and the claim detail and Ask panels were checked.
+- Verified: the 453 tests and the demo (33 of 33 checks) run offline with no keys, on
+  Python 3.14.10. The UI was loaded in a browser with the demo scenario; the claim detail,
+  Ask panel and time slider were checked.
+- Measured (`eval/README.md`): with the rule-based extractor the decision benchmark scores
+  60/60 on sentence shapes it was built for and 13/26 on paraphrases. The 60/60 is a
+  coverage check written by the same author as the rules, not an independent accuracy
+  figure.
 - Not verified: the Anthropic and OpenAI code paths have unit tests with a stubbed HTTP
   layer only. They have never been run against the real APIs. Postgres has not been run.
+  Python 3.12 and 3.13 are allowed but were not available to test.
 - The rule-based extractor understands a fixed set of sentence patterns (versions,
   offices, teams, libraries, languages, birthplace, and "X's attribute is value"). Text
   outside those patterns is logged as `UNPARSED` and not stored.
@@ -147,9 +168,11 @@ memorymesh/
   graph/       networkx view rebuilt from the database
   retrieval/   query service, natural-language parser, ranking, embeddings
   api/         FastAPI app and routes
+  agent/       remember / recall / explain tools and a small chat loop
   ui/          the static page
   demo/        scenario.yaml and the runner
-tests/         209 tests
+eval/          labelled decision benchmark and its runner
+tests/         453 tests
 ARCHITECTURE.md  design, formulas and the list of design decisions
 RESEARCH.md      prior art (Zep/Graphiti, Mem0, Letta, LangMem, Cognee, AGM, TMS)
 CLAUDE.md        guide for an AI assistant continuing this work
@@ -161,7 +184,9 @@ HANDOFF.md       what is done, known limitations, next steps
 - Libraries: FastAPI, Pydantic, SQLAlchemy, networkx, PyYAML, uvicorn, httpx, pytest,
   Cytoscape.js.
 - AI assistance: the base version of this code, its tests and its documentation were
-  written with an AI coding agent (Claude, in Cursor) under my direction. Update this
-  section if other tools are used later.
+  written with an AI coding agent (Claude, in Cursor) under my direction. The hardening
+  pass (predicate and entity fixes, pooled support, auto-resolution, dependency rechecks,
+  write lock), the benchmark, the agent tools and the time slider were written with
+  Claude Code under my direction. Update this section if other tools are used later.
 - No LLM is called at runtime in the default configuration, and none was used to produce
   the demo output: the demo results are computed by the code in this repository.
