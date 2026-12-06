@@ -86,6 +86,12 @@ tr.clickable { cursor: pointer; } tr.clickable:hover { background: #f3f6fb; }
 .actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
 .actions button { font-size: 12px; padding: 4px 8px; }
 .error { color: var(--rejected); }
+.time-travel { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px;
+               margin-bottom: 10px; background: #fafbfc; }
+.time-travel input[type=range] { width: 100%; margin: 6px 0 2px; }
+.tt-head { justify-content: space-between; align-items: center; font-size: 13px; }
+.tt-head > * { flex: 0 0 auto; }
+label.inline { flex-direction: row; align-items: center; gap: 4px; }
 code { background: #eef1f5; padding: 0 4px; border-radius: 3px; font-size: 12px; }
 @media (max-width: 900px) {
   main { flex-direction: column; }

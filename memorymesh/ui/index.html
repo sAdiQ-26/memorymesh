@@ -54,6 +54,17 @@
           <button class="primary" type="submit">Ask</button>
         </form>
         <div class="examples" id="examples"></div>
+        <div id="time-travel" class="time-travel hidden">
+          <div class="row tt-head">
+            <span>Time slider: <b id="tt-date"></b></span>
+            <label class="inline"><input type="checkbox" id="tt-record">
+              only what was known then</label>
+          </div>
+          <input id="tt-range" type="range" min="0" max="0" step="1" list="tt-marks">
+          <datalist id="tt-marks"></datalist>
+          <div class="meta">Drag to ask the same question at another date. Ticks mark changes
+            of value.</div>
+        </div>
         <div id="ask-result"></div>
       </div>
 

@@ -37,6 +37,10 @@ const EXAMPLES = [
 ];
 
 let cy = null;
+let clockNow = null;   // the API's "today" (ISO date), from /health
+let travel = null;     // {subject, predicate, context, start} for the time slider
+const DAY = 86400000;
+const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10);
 
 async function api(path, options = {}) {
   const response = await fetch(path, {
@@ -269,10 +273,72 @@ async function ask(question) {
         '<p class="hint">Nothing in memory matches that question.</p>';
     }
     out.innerHTML = html;
+    await setupTimeTravel(p);
   } catch (error) {
     out.innerHTML = `<p class="error">${esc(error.message)}</p>`;
   }
 }
+
+// ---- time slider ---------------------------------------------------------------
+
+async function setupTimeTravel(parsed) {
+  const panel = $("time-travel");
+  travel = null;
+  panel.classList.add("hidden");
+  if (!parsed.subject || !parsed.predicate || parsed.mode === "history" || !clockNow) return;
+  const entities = await api("/entities");
+  const entity = entities.find((e) => e.canonical_name === parsed.subject);
+  if (!entity) return;
+  const data = await api(`/entities/${entity.id}/timeline?predicate=` +
+    encodeURIComponent(parsed.predicate));
+  if (!data.timeline.length) return;
+  const starts = data.timeline.flatMap((t) => [t.valid_from, t.recorded_at])
+    .map((iso) => Date.parse(iso.slice(0, 10)));
+  const start = Math.min(...starts);
+  const end = Date.parse(clockNow);
+  if (!(end > start)) return;
+  const asked = parsed.as_of_record_time || parsed.as_of_valid_time;
+  const range = $("tt-range");
+  range.max = String(Math.round((end - start) / DAY));
+  range.value = asked ? String(Math.round((Date.parse(asked.slice(0, 10)) - start) / DAY))
+    : range.max;
+  $("tt-record").checked = Boolean(parsed.as_of_record_time);
+  $("tt-marks").innerHTML = [...new Set(data.timeline
+    .filter((t) => !["rejected", "retracted"].includes(t.status))
+    .flatMap((t) => [t.valid_from, t.valid_to]).filter(Boolean)
+    .map((iso) => Math.round((Date.parse(iso.slice(0, 10)) - start) / DAY)))]
+    .map((d) => `<option value="${d}"></option>`).join("");
+  travel = { subject: parsed.subject, predicate: parsed.predicate,
+             context: parsed.context || {}, start };
+  $("tt-date").textContent = isoDay(start + Number(range.value) * DAY);
+  panel.classList.remove("hidden");
+}
+
+let travelTimer = null;
+async function timeTravel() {
+  if (!travel) return;
+  const day = isoDay(travel.start + Number($("tt-range").value) * DAY);
+  const known = $("tt-record").checked;
+  $("tt-date").textContent = day;
+  const params = new URLSearchParams({ subject: travel.subject, predicate: travel.predicate,
+                                       as_of_valid_time: day });
+  if (known) params.set("as_of_record_time", day);
+  const scope = scopeText(travel.context);
+  if (scope) params.set("context", scope);
+  try {
+    const r = await api(`/query?${params}`);
+    $("ask-result").innerHTML = `<div class="meta" style="margin-bottom:8px">Time slider:
+      ${esc(travel.subject)} · <code>${esc(travel.predicate)}</code> · valid on <b>${day}</b>,
+      knowledge as of <b>${known ? day : "today"}</b></div>` +
+      (r.answers.map(answerCard).join("") || '<p class="hint">Nothing known.</p>');
+  } catch (error) {
+    $("ask-result").innerHTML = `<p class="error">${esc(error.message)}</p>`;
+  }
+}
+const scheduleTimeTravel = () => {
+  clearTimeout(travelTimer);
+  travelTimer = setTimeout(timeTravel, 120);
+};
 
 // ---- conflicts, decisions ------------------------------------------------------
 
@@ -327,8 +393,9 @@ function renderDemo(report) {
 
 async function refresh() {
   const health = await api("/health");
+  clockNow = health.clock.now.slice(0, 10);
   $("clock").textContent = (health.clock.simulated ? "Simulated today: " : "Today: ") +
-    health.clock.now.slice(0, 10);
+    clockNow;
   $("extractor").textContent = `extractor: ${health.extractor}`;
   await Promise.all([loadGraph(), loadConflicts(), loadDecisions()]);
 }
@@ -369,6 +436,8 @@ $("relayout").addEventListener("click", runLayout);
 
 $("run-demo").addEventListener("click", (event) => busy(event.target, async () => {
   const report = await api("/demo/run", { method: "POST" });
+  travel = null;
+  $("time-travel").classList.add("hidden");
   renderDemo(report);
   await refresh();
   showTab("demo");
@@ -376,6 +445,8 @@ $("run-demo").addEventListener("click", (event) => busy(event.target, async () =
 $("reset").addEventListener("click", (event) => busy(event.target, async () => {
   if (!confirm("Delete everything in memory?")) return;
   await api("/demo/reset", { method: "POST" });
+  travel = null;
+  $("time-travel").classList.add("hidden");
   $("ask-result").innerHTML = "";
   $("tab-detail").innerHTML = '<p class="hint">Click a claim or an entity in the graph.</p>';
   $("tab-demo").innerHTML = '<p class="hint">Load the demo scenario to see each statement ' +
@@ -410,6 +481,9 @@ $("add-form").addEventListener("submit", async (event) => {
     out.innerHTML = `<p class="error">${esc(error.message)}</p>`;
   }
 });
+
+$("tt-range").addEventListener("input", scheduleTimeTravel);
+$("tt-record").addEventListener("change", timeTravel);
 
 renderLegend();
 refresh().catch((error) => { $("clock").textContent = `API error: ${error.message}`; });
