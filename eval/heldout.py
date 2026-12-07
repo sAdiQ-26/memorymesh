@@ -1,6 +1,7 @@
-"""Run the held-out set (eval/heldout_sadiq.jsonl) and print a trace per item.
+"""Run a held-out set and print a trace per item.
 
-    .venv/bin/python -m eval.heldout > heldout_trace.txt
+    .venv/bin/python -m eval.heldout > heldout_trace.txt          # v1: heldout_sadiq.jsonl
+    .venv/bin/python -m eval.heldout eval/heldout_v2_sadiq.jsonl  # v2, or any other file
 
 The labels are plain-English descriptions of the expected behaviour, so this script does
 not score anything: it records what the system did, and a person grades each item
@@ -15,6 +16,7 @@ against its label. Fixed conventions, chosen before the first run:
 
 from __future__ import annotations
 
+import argparse
 import json
 from datetime import datetime
 from pathlib import Path
@@ -77,7 +79,11 @@ def run_item(item: dict) -> list[str]:
 
 
 def main() -> int:
-    items = [json.loads(line) for line in PATH.read_text().splitlines() if line.strip()]
+    parser = argparse.ArgumentParser(description="Run a held-out set and print traces.")
+    parser.add_argument("path", nargs="?", type=Path, default=PATH)
+    path = parser.parse_args().path
+    items = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    print(f"held-out file: {path.name}")
     for item in items:
         print("\n".join(run_item(item)) + "\n")
     print(f"{len(items)} items run; setup on {fmt(SETUP_DATE)}, items on {fmt(ITEM_DATE)}")

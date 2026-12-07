@@ -10,5 +10,6 @@ __pycache__/
 !.env.example
 .claude/
 
-# Held-out extraction set: not committed until after its single run (item 3)
+# Held-out sets: kept out of git (v1 was run once at item 3; v2 is run once after item 4)
 eval/heldout_sadiq.jsonl
+eval/heldout_v2_sadiq.jsonl
