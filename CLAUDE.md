@@ -26,6 +26,7 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"   # first time only
 .venv/bin/python -m pytest tests/test_conflict_engine.py -q
 .venv/bin/python -m memorymesh.demo      # demo report; exits 1 if an expectation fails
 .venv/bin/python -m eval.run             # decision benchmark (precision/recall per action)
+.venv/bin/python -m eval.latency         # request latency at 25/100/250 claims
 .venv/bin/python -m memorymesh.agent --demo   # scripted agent conversation over the tools
 .venv/bin/python -m memorymesh.api       # API + UI at http://127.0.0.1:8000 (docs at /docs)
 ```
@@ -53,7 +54,7 @@ Flow: `IngestionPipeline.ingest` → `Extractor.extract` → entity resolution �
 | Tables and enums | `memorymesh/core/models.py` |
 | Query behaviour, answer text, abstention, staleness at a past date | `memorymesh/retrieval/query.py` |
 | Question parsing (first person, "favourite", product versions) | `memorymesh/retrieval/nl_parser.py` |
-| Ranking constants, relevance floor (0.65) | `memorymesh/retrieval/ranking.py` |
+| Ranking constants, relevance floor (0.65), search shortlist (50) | `memorymesh/retrieval/ranking.py`; word-vector cache in `retrieval/embeddings.py` |
 | Per-segment outcomes, retry of a segment not understood | `pipeline.py` (`ingest`, `retry_unparsed`), `core/schemas.py` (`Outcome`) |
 | Workspaces (real and demo), per-workspace write lock | `memorymesh/api/workspace.py`, `api/deps.py` |
 | API routes | `memorymesh/api/routes/*.py`; response shapes in `core/schemas.py` and `api/serializers.py` |

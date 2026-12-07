@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 import os
 import re
+import weakref
 import zlib
 from typing import Callable, Protocol
 
@@ -27,6 +28,24 @@ def cosine(a: list[float], b: list[float]) -> float:
     dot = sum(x * y for x, y in zip(a, b))
     norm = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))
     return dot / norm if norm else 0.0
+
+
+# Vectors of single words, one dictionary per embedder object. A search embeds only the
+# words it has not seen before (Decision 60). Bounded: when full, it starts again empty.
+WORD_CACHE_LIMIT = 50_000
+_WORD_VECTORS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
+def word_vectors(embedder, words: list[str]) -> dict[str, list[float]]:
+    """The embedder's vector for each word, embedding each word once and keeping it."""
+    cache = _WORD_VECTORS.setdefault(embedder, {})
+    missing = [word for word in dict.fromkeys(words) if word not in cache]
+    if missing:
+        vectors = embedder.embed(missing)  # may raise; nothing is cached then
+        if len(cache) + len(missing) > WORD_CACHE_LIMIT:
+            cache.clear()
+        cache.update(zip(missing, vectors))
+    return {word: cache[word] for word in words}
 
 
 class _EmbedderBase:

@@ -18,7 +18,9 @@ Relevance is word coverage: for each content word of the question, the best cosi
 similarity to any word of the claim (subject, predicate and its keywords, value, scope),
 averaged over the question's words. 1.0 means every asked word is found in the claim.
 Comparing word to word, not the question to a whole claim, keeps a one-word question
-from being diluted by a long claim description.
+from being diluted by a long claim description. To bound the cost, word vectors are
+cached per embedder, each word pair is compared once per search, and at most
+ranking.SEARCH_CANDIDATES claims (a cheap trigram shortlist) are scored (Decision 60).
 """
 
 
@@ -45,10 +47,12 @@ from memorymesh.engine.dependencies import DependencyManager
 from memorymesh.engine.rules import ESTABLISHED_CONFIDENCE
 from memorymesh.extraction.entities import EntityResolver
 from memorymesh.retrieval import ranking
-from memorymesh.retrieval.embeddings import Embedder, HashingEmbedder, cosine
+from memorymesh.retrieval.embeddings import Embedder, HashingEmbedder, cosine, word_vectors
 from memorymesh.retrieval.nl_parser import ParsedQuery, content_words, parse_question
 
 WORD_RE = re.compile(r"[^\W_]+")
+# Stateless, so one is shared and its word-vector cache outlives each QueryService.
+DEFAULT_EMBEDDER = HashingEmbedder()
 
 
 def question_type(parsed: ParsedQuery) -> str:
@@ -85,12 +89,14 @@ class QueryService:
         registry: PredicateRegistry = REGISTRY,
         embedder: Embedder | None = None,
         relevance_floor: float = ranking.RELEVANCE_FLOOR,
+        search_candidates: int = ranking.SEARCH_CANDIDATES,
     ):
         self.session = session
         self.clock = clock or Clock()
         self.registry = registry
-        self.embedder = embedder or HashingEmbedder()
+        self.embedder = embedder or DEFAULT_EMBEDDER
         self.relevance_floor = relevance_floor
+        self.search_candidates = search_candidates
         self.entities = EntityResolver(session, self.clock)
         self.dependencies = DependencyManager(session, registry)
 
@@ -367,14 +373,30 @@ class QueryService:
         return (f"{claim.subject.canonical_name} {claim.predicate.replace('_', ' ')} "
                 f"{keywords} {claim.object_value} {scope}")
 
-    def _relevance(self, words: list[str], candidates: list[Claim]) -> list[float]:
-        """Word coverage of `words` by each candidate claim (see the module docstring)."""
-        documents = [sorted(set(WORD_RE.findall(self._document(c).casefold())))
+    def _relevance(self, words: list[str], candidates: list[Claim],
+                   priors: list[float] | None = None) -> list[float]:
+        """Word coverage of `words` by each candidate claim (see the module docstring).
+
+        Only the shortlisted claims are scored; the others get 0, below any floor.
+        `priors` break ties in the shortlist.
+        """
+        documents = [frozenset(WORD_RE.findall(self._document(c).casefold()))
                      for c in candidates]
-        vocabulary = list(dict.fromkeys(words + [w for doc in documents for w in doc]))
-        vectors = dict(zip(vocabulary, self.embedder.embed(vocabulary)))
-        return [sum(max((cosine(vectors[q], vectors[d]) for d in doc), default=0.0)
-                    for q in words) / len(words) for doc in documents]
+        scored = ranking.shortlist(words, documents, self.search_candidates, priors)
+        vocabulary = sorted({w for i in scored for w in documents[i]})
+        vectors = word_vectors(self.embedder, words + vocabulary)
+        pairs: dict[tuple[str, str], float] = {}
+
+        def similarity(question_word: str, word: str) -> float:
+            if (question_word, word) not in pairs:
+                pairs[question_word, word] = cosine(vectors[question_word], vectors[word])
+            return pairs[question_word, word]
+
+        relevances = [0.0] * len(candidates)
+        for i in scored:
+            relevances[i] = sum(max((similarity(q, d) for d in documents[i]), default=0.0)
+                                for q in words) / len(words)
+        return relevances
 
     def _search(self, words: list[str], subject: str | None = None,
                 context: dict | None = None, as_of_valid_time=None, as_of_record_time=None,
@@ -402,8 +424,11 @@ class QueryService:
                       and ranking.context_match(context, c.context) > 0.0]
         if not candidates:
             return [], f"No memory{about}{self._where_when(context or {}, as_of_valid_time, None)}."
+        # The final ranking's terms that need no extra query, for shortlist ties.
+        priors = [c.confidence * ranking.context_match(context, c.context)
+                  * ranking.recency(c.valid_from, valid_time) for c in candidates]
         try:
-            relevances = self._relevance(words, candidates)
+            relevances = self._relevance(words, candidates, priors)
         except Exception as error:  # the embedder may be a remote service; never a 500
             return [], (f"Search is unavailable ({type(error).__name__}), so no answer "
                         "was given.")

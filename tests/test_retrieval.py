@@ -8,7 +8,8 @@ import pytest
 from sqlalchemy import select
 
 from memorymesh.core.models import Claim, ClaimRevision, DecisionLog
-from memorymesh.retrieval import ranking
+from memorymesh.retrieval import embeddings, ranking
+from memorymesh.retrieval.embeddings import HashingEmbedder
 from memorymesh.retrieval.nl_parser import find_predicate, find_subject, parse_question
 from memorymesh.retrieval.query import QueryService
 
@@ -395,6 +396,90 @@ def test_embedder_failure_abstains_instead_of_crashing(canonical, session, clock
     response = QueryService(session, clock=clock, embedder=Broken()).ask("Anything about Delhi?")
     assert response.abstained is True
     assert response.abstain_reason.startswith("Search is unavailable (TimeoutError)")
+
+
+# --- search cost (Decision 60) -----------------------------------------------------
+
+class CountingEmbedder(HashingEmbedder):
+    """Records every text it is asked to embed."""
+
+    def __init__(self):
+        super().__init__()
+        self.embedded: list[str] = []
+
+    def embed(self, texts):
+        self.embedded.extend(texts)
+        return super().embed(texts)
+
+
+@pytest.fixture()
+def sixty_servers(ingest):
+    """More claims than the shortlist keeps (50): Server 1 to 60, each started later."""
+    for i in range(1, 61):
+        ingest(f"Server {i} runs Python 3.{i % 13}.", "wiki",
+               f"2025-{1 + i // 10:02d}-{1 + i % 10:02d}")
+
+
+def test_search_embeds_each_word_once_even_across_query_services(canonical, session, clock):
+    embedder = CountingEmbedder()
+    QueryService(session, clock=clock, embedder=embedder).ask("Anything about Delhi?")
+    first = list(embedder.embedded)
+    assert first and len(first) == len(set(first))
+    # A new QueryService per request (as in the API) still reuses the embedder's words.
+    QueryService(session, clock=clock, embedder=embedder).ask("Anything about Delhi?")
+    assert embedder.embedded == first
+
+
+def test_word_cache_starts_again_when_full(monkeypatch):
+    monkeypatch.setattr(embeddings, "WORD_CACHE_LIMIT", 3)
+    embedder = CountingEmbedder()
+    embeddings.word_vectors(embedder, ["alpha", "beta"])
+    vectors = embeddings.word_vectors(embedder, ["gamma", "delta"])  # 4 > 3: emptied first
+    embeddings.word_vectors(embedder, ["alpha"])                      # so embedded again
+    assert embedder.embedded == ["alpha", "beta", "gamma", "delta", "alpha"]
+    assert vectors["gamma"] == HashingEmbedder().embed(["gamma"])[0]
+
+
+def test_search_scores_only_the_shortlist(ingest, session, clock):
+    for i in range(1, 61):  # each claim has one word of its own: box1 ... box60
+        ingest(f"Box{i} runs Python 3.10.", "wiki", "2025-01-15")
+    capped, full = CountingEmbedder(), CountingEmbedder()
+    QueryService(session, clock=clock, embedder=capped).ask("lavender sunset")
+    QueryService(session, clock=clock, embedder=full, search_candidates=1000).ask(
+        "lavender sunset")
+    assert sum(w.startswith("box") for w in set(capped.embedded)) == 50
+    assert sum(w.startswith("box") for w in set(full.embedded)) == 60
+
+
+@pytest.mark.parametrize("question", ["Which servers do we have?", "lavender sunset", "3"])
+def test_shortlist_gives_the_same_answers_as_scoring_every_claim(
+        sixty_servers, session, clock, question):
+    capped = QueryService(session, clock=clock).ask(question)
+    full = QueryService(session, clock=clock, search_candidates=1000).ask(question)
+    assert capped.abstained == full.abstained
+    assert [a.text for a in capped.answers] == [a.text for a in full.answers]
+
+
+def test_many_equal_matches_still_rank_the_latest_first(sixty_servers, query):
+    # Every claim matches "servers" equally; the shortlist's tie-break keeps the newest.
+    response = query.ask("Which servers do we have?")
+    assert [a.subject for a in response.answers] == ["Server 60", "Server 59", "Server 58"]
+
+
+def test_shortlist_keeps_every_document_when_under_the_cap():
+    assert ranking.shortlist(["zebra"], [frozenset({"tea"}), frozenset({"coffee"})], 2) == [0, 1]
+
+
+def test_shortlist_keeps_the_documents_sharing_trigrams_in_their_order():
+    documents = [frozenset({"tea"}), frozenset({"python", "version"}), frozenset({"coffee"}),
+                 frozenset({"pythons"})]
+    assert ranking.shortlist(["python"], documents, 2) == [1, 3]
+
+
+def test_shortlist_ties_go_to_the_higher_prior_then_the_earlier_document():
+    documents = [frozenset({"python"})] * 4
+    assert ranking.shortlist(["python"], documents, 2, [0.1, 0.9, 0.5, 0.9]) == [1, 3]
+    assert ranking.shortlist(["python"], documents, 2) == [0, 1]
 
 
 def test_answer_carries_evidence_and_uncertainty(ingest, query):

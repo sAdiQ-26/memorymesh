@@ -268,7 +268,9 @@ Versions are compared at the precision of the required value: 3.11.4 satisfies `
   similarity to any word of the claim (subject, predicate and its keywords, value,
   scope), averaged over the question's words. When nothing is found, the response has
   `abstained: true` and an `abstain_reason`; if the embedder raises, the search abstains
-  with "Search is unavailable" instead of failing the request.
+  with "Search is unavailable" instead of failing the request. At most
+  `SEARCH_CANDIDATES` (50) claims are scored, chosen by a cheap trigram shortlist
+  (Decision 60).
 
 **Ranking**
 
@@ -590,3 +592,26 @@ behaviour correct.
     reads `lives_in`; an explicit "office" keeps `office_location`; teams, orgs and
     systems keep `office_location`. There is no fallback: "Where is Kim based?" for a
     person with only an office abstains rather than answering from the other slot.
+60. **Search cost is bounded** (audit fix 6). The search used to embed every word of
+    every candidate claim on every request and compare each question word with each
+    claim word: about 3,900 pure-Python cosines of 512 numbers at 250 claims, 107 ms
+    (`python -m eval.latency`, the audit's method). Three changes:
+    - **Word-vector cache.** `embeddings.word_vectors` keeps each word's vector per
+      embedder object (a weak-keyed dictionary, emptied when it passes 50,000 words), so
+      a search embeds only words it has not seen. `QueryService` shares one default
+      `HashingEmbedder`, so the cache outlives each request's `QueryService`.
+    - **Shortlist.** With more than `ranking.SEARCH_CANDIDATES` (50) candidates, only the
+      50 with the best cheap score are scored: for each question word, the best overlap
+      of character trigrams with a claim word, summed. Equal scores are common (claims of
+      the same shape), so ties go to the cheap terms of the final ranking (stored
+      confidence × scope match × recency), then claim id. Without that tie-break, "Which
+      servers do we have?" over 60 servers answered with Servers 50, 49, 48 instead of
+      60, 59, 58. The others get relevance 0, so the 0.65 floor is unchanged.
+    - **Pair memo.** Within one search, each (question word, claim word) pair is compared
+      once; most claim words ("server", "python", "version") repeat across claims.
+
+    Result at 25 / 100 / 250 claims: 11.4 / 42.8 / 106.7 ms before, 3.3 / 6.2 / 9.0 ms
+    after; validation stays 33/33. On a scratch memory of 276 claims, 112 searches gave
+    the same answers with the cap as with no cap. The trade-off: the shortlist is lexical
+    (trigrams), so with real embeddings a claim related only in meaning could be left out
+    when there are more than 50 candidates. The cap of 50 is a cost limit, not tuned.
