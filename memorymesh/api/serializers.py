@@ -89,7 +89,7 @@ def claim_detail(session: Session, claim: Claim) -> ClaimDetail:
     evidence = [
         EvidenceOut(source=SourceOut.model_validate(e.source), raw_text=e.raw_text,
                     extraction_confidence=e.extraction_confidence, event_time=e.event_time,
-                    recorded_at=e.recorded_at)
+                    recorded_at=e.recorded_at, source_ref=e.source_ref)
         for e in sorted(claim.evidence, key=lambda e: e.id)
     ]
     revisions = session.scalars(

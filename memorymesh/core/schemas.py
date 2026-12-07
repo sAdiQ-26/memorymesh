@@ -165,6 +165,7 @@ class EvidenceOut(BaseModel):
     extraction_confidence: float
     event_time: datetime
     recorded_at: datetime
+    source_ref: str | None = None  # the message it came from, if the caller gave one
 
 
 class RevisionOut(_Orm):
@@ -236,6 +237,7 @@ class AnswerEvidence(BaseModel):
     recorded_at: datetime
     hedged: bool
     extraction_method: str | None
+    source_ref: str | None = None
 
 
 class AnswerItem(BaseModel):

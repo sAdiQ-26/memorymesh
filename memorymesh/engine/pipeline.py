@@ -183,7 +183,7 @@ class IngestionPipeline:
         segment (sentence) that yielded no claim, in the order they appear.
 
         event_time: when the fact started to hold (valid time). Defaults to the
-            source timestamp, then to the record time.
+            timestamp of this message (`source.timestamp`), then to the record time.
         recorded_at: when the system learned it (record time). Defaults to now;
             settable for backfills and the demo.
         """
@@ -191,8 +191,11 @@ class IngestionPipeline:
         # Changes dated after they were recorded take effect now, if their date has come.
         due = self.dependencies.recheck_all(recorded, recorded)
         src = self.get_or_create_source(source)
+        # The time and ref of this message, not of the source's first one (item 5e).
+        message = source if isinstance(source, SourceInput) else SourceInput(name=source)
+        message_time = to_naive_utc(message.timestamp)
         event = to_naive_utc(event_time)
-        segments = extract_segments(self.extractor, text, event or src.timestamp or recorded)
+        segments = extract_segments(self.extractor, text, event or message_time or recorded)
 
         results: list[IngestResult] = []
         for index, segment in enumerate(segments, 1):
@@ -203,7 +206,7 @@ class IngestionPipeline:
             for item in segment.claims:
                 result = self._ingest_claim(
                     item, src, event, to_naive_utc(valid_to), recorded, context or {},
-                    depends_on or [], text)
+                    depends_on or [], text, message_time, message.ref)
                 result.segment = ref
                 result.method = item.method
                 results.append(result)
@@ -270,6 +273,7 @@ class IngestionPipeline:
         self, item: ExtractedClaim, src: Source, event: datetime | None,
         valid_to: datetime | None, recorded: datetime, context: dict,
         depends_on: list[DependencyCondition], text: str,
+        message_time: datetime | None = None, message_ref: str | None = None,
     ) -> IngestResult:
         predicate = self.registry.canonical(item.predicate, self.embedder)
         spec = self.registry.get(predicate)
@@ -277,7 +281,7 @@ class IngestionPipeline:
         merged = {**(item.context or {}), **context}
         scope = {str(k).strip().lower(): str(v).strip().lower() for k, v in merged.items()}
         key = context_key(scope)
-        valid_from = item.valid_from or event or src.timestamp or recorded
+        valid_from = item.valid_from or event or message_time or recorded
 
         candidate = Candidate(
             subject_id=entity.id, subject_name=entity.canonical_name, predicate=predicate,
@@ -286,6 +290,7 @@ class IngestionPipeline:
             strength=conf.evidence_strength(src.reliability, item.extraction_confidence),
             source_name=src.name, raw_text=item.raw_text or text,
             hedged=item.hedged, negated=item.negated, never=item.never,
+            source_ref=message_ref,
         )
         if not item.negated:  # a negation never re-opens earlier rejected claims
             candidate.pooled_claim_ids, candidate.pooled_strength = self._pooled_support(
@@ -552,7 +557,7 @@ class IngestionPipeline:
             claim_id=claim.id, source_id=src.id, raw_text=cand.raw_text,
             extraction_confidence=item.extraction_confidence, event_time=cand.valid_from,
             recorded_at=recorded, extraction_method=item.method, hedged=item.hedged,
-            span_start=item.span_start, span_end=item.span_end,
+            span_start=item.span_start, span_end=item.span_end, source_ref=cand.source_ref,
         ))
         self.session.flush()
         self.session.refresh(claim, ["evidence"])

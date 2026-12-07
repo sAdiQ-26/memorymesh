@@ -9,7 +9,8 @@ import pytest
 from sqlalchemy import select
 
 from memorymesh.core.models import (
-    BELIEVED, Action, Claim, ClaimRevision, Conflict, DecisionLog, Edge, EdgeType,
+    BELIEVED, Action, Claim, ClaimEvidence, ClaimRevision, Conflict, DecisionLog, Edge,
+    EdgeType, Source,
 )
 from memorymesh.core.predicates import REGISTRY
 from memorymesh.engine.conflict import ConflictEngine
@@ -703,3 +704,32 @@ def test_auto_resolution_of_three_values_does_not_depend_on_order(order, auto_pi
         say(auto_pipeline, text, source, recorded=f"2025-07-{step + 1:02d}")
     assert [(v, s) for v, s, _ in believed_offices(session)] == [("Munich", "active")]
     assert session.scalars(select(Conflict).where(Conflict.status == "open")).all() == []
+
+
+# --- one source, many messages (v2, item 5e) ------------------------------------------
+
+def test_each_message_of_a_reused_source_keeps_its_own_time_and_ref(pipeline, session):
+    def feed(text, ref, sent):
+        source = SourceInput("hr feed", "api", 0.85, ref=ref, timestamp=sent)
+        return pipeline.ingest(text, source, recorded_at=sent)[0]
+
+    feed("Rita lives in Delhi.", "msg-1", "2024-01-01")
+    moved = feed("Rita moved to Bengaluru.", "msg-2", "2025-02-01")
+    # Before item 5e the second message took the first one's time: CONTRADICT, both
+    # contested from 2024-01-01.
+    assert moved.decision.action == "SUPERSEDE"
+    assert moved.claim.valid_from == datetime(2025, 2, 1)
+    joined = feed("Rita joined Infosys last month.", "msg-3", "2025-05-20")
+    assert joined.claim.valid_from == datetime(2025, 4, 1)  # "last month" of 2025-05-20
+    refs = {e.claim.object_value: e.source_ref for e in session.scalars(select(ClaimEvidence))}
+    assert refs == {"Delhi": "msg-1", "Bengaluru": "msg-2", "Infosys": "msg-3"}
+    assert len(session.scalars(select(Source)).all()) == 1  # still one source
+
+
+def test_a_plain_name_does_not_inherit_an_earlier_message_time(pipeline):
+    pipeline.ingest("Rita lives in Delhi.",
+                    SourceInput("hr feed", "api", 0.85, timestamp="2024-01-01"),
+                    recorded_at="2024-01-01")
+    [moved] = pipeline.ingest("Rita moved to Bengaluru.", "hr feed", recorded_at="2025-02-01")
+    assert moved.decision.action == "SUPERSEDE"
+    assert moved.claim.valid_from == datetime(2025, 2, 1)  # the record time, not 2024

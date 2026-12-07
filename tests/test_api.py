@@ -363,3 +363,11 @@ def test_query_abstains_with_a_reason_instead_of_guessing(client, canonical):
     assert found["abstained"] is False and found["question_type"] == "specific"
     evidence = found["answers"][0]["answer"]["evidence"]
     assert evidence[0]["quote"] == "Server A migrated to Python 3.12."
+
+
+def test_claim_detail_shows_the_message_ref_of_each_evidence(client):
+    feed = {"name": "hr feed", "kind": "api", "reliability": 0.85}
+    first = post(client, "Rita lives in Pune.", {**feed, "ref": "msg-1"}, "2025-01-01T00:00:00")
+    post(client, "Rita lives in Pune.", {**feed, "ref": "msg-2"}, "2025-03-01T00:00:00")
+    claim = client.get(f"/claims/{first[0]['claim_id']}").json()
+    assert [e["source_ref"] for e in claim["evidence"]] == ["msg-1", "msg-2"]

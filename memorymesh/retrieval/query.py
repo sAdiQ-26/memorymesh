@@ -137,7 +137,8 @@ class QueryService:
             sources=self._sources(claim, record_time), score=round(score, 4),
             evidence=[AnswerEvidence(source=e.source.name, quote=e.raw_text,
                                      recorded_at=e.recorded_at, hedged=bool(e.hedged),
-                                     extraction_method=e.extraction_method)
+                                     extraction_method=e.extraction_method,
+                                     source_ref=e.source_ref)
                       for e in claim.evidence
                       if record_time is None or e.recorded_at <= record_time],
         )

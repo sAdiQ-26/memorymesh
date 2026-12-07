@@ -497,3 +497,18 @@ behaviour correct.
     - A question with no time keeps the stored flag. A record-time question keeps the
       flag as it was recorded then (what the system believed).
     - `history` lists every claim with its current flags, as the full record now.
+53. **Each message keeps its own time and ref** (v2, item 5e). A source is found by
+    name and reused, which is right for its reliability. Before, `ingest` also used the
+    source row's `timestamp` (the first message's) as the default start date and as the
+    reference date for relative dates. So a second message from the same feed, sent a
+    year later with no date of its own, started at the first message's date: "Rita moved
+    to Bengaluru" contradicted Delhi instead of superseding it, and "last month" meant
+    the month before the first message.
+    - Now the time and ref passed with each call (`SourceInput.timestamp`, `.ref`) are
+      used for that message. The ref is stored on each piece of evidence
+      (`claim_evidence.source_ref`, a nullable column added to older databases by the
+      same step as item 3's columns). It is shown in claim detail and in answer
+      evidence.
+    - The source row's own `timestamp` and `ref` stay as the first message's; nothing
+      reads them any more. A source given as a plain name has no message time and falls
+      back to the record time.

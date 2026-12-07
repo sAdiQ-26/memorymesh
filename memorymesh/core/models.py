@@ -185,6 +185,9 @@ class ClaimEvidence(Base):
     hedged: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
     span_start: Mapped[int | None] = mapped_column(Integer, nullable=True)
     span_end: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # The reference of the message this evidence came from (item 5e). A source is reused
+    # by name, so its own `ref` and `timestamp` are only those of its first message.
+    source_ref: Mapped[str | None] = mapped_column(String(1024), nullable=True)
 
     claim: Mapped[Claim] = relationship(back_populates="evidence")
     source: Mapped[Source] = relationship(Source, lazy="joined")

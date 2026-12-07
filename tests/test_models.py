@@ -211,7 +211,7 @@ def test_init_db_adds_new_nullable_columns_to_an_older_database(tmp_path):
                           "VALUES (1, 1, 'kept')"))
     init_db(engine)
     columns = {c["name"] for c in inspect(engine).get_columns("claim_evidence")}
-    assert {"extraction_method", "hedged", "span_start", "span_end"} <= columns
+    assert {"extraction_method", "hedged", "span_start", "span_end", "source_ref"} <= columns
     with engine.connect() as conn:
         assert conn.execute(text("SELECT raw_text FROM claim_evidence")).scalar() == "kept"
     assert add_missing_columns(engine) == []  # a second run changes nothing

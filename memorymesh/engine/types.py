@@ -37,6 +37,7 @@ class Candidate:
     hedged: bool = False    # said with uncertainty ("maybe ...")
     negated: bool = False   # says the fact no longer holds; value "" means any value
     never: bool = False     # a negation saying the fact never held ("has never ...")
+    source_ref: str | None = None  # the message this statement came from (provenance)
 
     @property
     def credibility(self) -> float:
