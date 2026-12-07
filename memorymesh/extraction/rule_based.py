@@ -64,6 +64,8 @@ NOT_PRODUCTS = frozenset(MONTHS) | {
     "platform", "terminal", "station", "road", "street", "lane", "route", "line", "ward",
     "team", "group", "batch", "shift", "sprint", "week", "day", "year", "class", "grade",
     "stage", "step", "version", "page", "chapter",
+    # Plan words (Decision 54): "Release 5", "Q3" and "H1" are stages, not products.
+    "release", "milestone", "quarter", "q", "h", "fy",
 }
 _VER = r"v?(?P<ver>\d+(?:\.\d+)*)"
 
@@ -234,6 +236,13 @@ WORKS_FROM_RE = re.compile(
 TRANSFER_RE = re.compile(
     r"^(?P<subj>.+?)\s+(?:was\s+|has\s+been\s+)?transferred\s+to\s+(?:the\s+|our\s+)?"
     r"(?P<place>.+?)(?:\s+office)?$", re.I)
+# Values that are not places (Decision 54): a date, a quarter, a weekday or a bare number,
+# and "<unit word> <number>" ("Sprint 14", "Floor 3"), with the unit words of NOT_PRODUCTS.
+PLACE_PREDICATES = frozenset({"lives_in", "office_location"})
+NOT_PLACE_RE = re.compile(
+    rf"(?:{DATE_EXPR_RE}|{RELATIVE_EXPR_RE}|(?:Q[1-4]|H[12]|FY\s*\d{{2,4}})(?:\s+\d{{4}})?"
+    r"|\d+|(?:mon|tues|wednes|thurs|fri|satur|sun)day)", re.I)
+UNIT_NUMBER_RE = re.compile(r"(?P<word>[A-Za-z]+)\s*\d+[A-Za-z]?", re.I)
 MOVED_OUT_RE = re.compile(
     rf"^(?P<subj>.+?)\s+(?:has\s+)?(?:moved|shifted)\s+out\s+of\s+(?:the\s+)?(?P<place>{_NAME})$",
     re.I)
@@ -377,6 +386,35 @@ def _subject_problem(subject: str, first_person: bool = False) -> str | None:
     if stray_i or extra or SUBJECT_NOISE_RE.search(subject):
         return (f"could not tell who or what this is about: '{subject}' is not a name "
                 "(the words before the verb include more than the subject)")
+    return None
+
+
+def _looks_like_person(subject: str) -> bool:
+    """A person is the speaker or a capitalised name without a system or org word.
+    "the launch" or "the meeting" is not: `_clean_subject` leaves "launch" and "meeting"."""
+    return subject == USER or (subject[:1].isupper() and _subject_kind(subject) == "person")
+
+
+def _place_problem(predicate: str, subject: str, value: str) -> str | None:
+    """Why a home or office cannot be stored as it was read, or None (Decision 54).
+
+    D5: a home belongs to a person; an office to a person, a team, an org or a system.
+    The value must name a place, not a date ("March 2027") or a unit ("Sprint 14").
+    """
+    if predicate not in PLACE_PREDICATES:
+        return None
+    if not PRONOUN_RE.fullmatch(subject) and not _looks_like_person(subject):
+        if predicate == "lives_in":
+            return (f"'{subject}' does not look like a person, so '{value}' cannot be read "
+                    "as where they live")
+        if _subject_kind(subject) == "person":
+            return (f"'{subject}' is not a person, team, organisation or system, so "
+                    f"'{value}' cannot be read as its office")
+    if NOT_PLACE_RE.fullmatch(value):
+        return f"'{value}' is a date or a number, not a place"
+    unit = UNIT_NUMBER_RE.fullmatch(value)
+    if unit and unit["word"].lower() in NOT_PRODUCTS:
+        return f"'{value}' names a unit or a stage ('{unit['word']}'), not a place"
     return None
 
 
@@ -592,7 +630,8 @@ class RuleBasedExtractor:
         for m in matches:
             problem = (None if PRONOUN_RE.fullmatch(m.subject)
                        else _subject_problem(m.subject, first_person))
-            problem = problem or _value_problem(m.predicate, m.value)
+            problem = (problem or _value_problem(m.predicate, m.value)
+                       or _place_problem(m.predicate, m.subject, m.value))
             if problem:
                 return Clause([], UNPARSED, problem)
         factor = HEDGE_FACTOR if hedged else 1.0

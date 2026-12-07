@@ -512,3 +512,27 @@ behaviour correct.
     - The source row's own `timestamp` and `ref` stay as the first message's; nothing
       reads them any more. A source given as a plain name has no message time and falls
       back to the record time.
+54. **A home or office must be a place with a fitting owner** (fixed post-hoc after
+    held-out v2; the pattern was not in held-out v2). "The launch moved to March 2027"
+    was stored as the launch living in "March 2027", and "The team moved to Sprint 14" as
+    an office in "Sprint 14". The residence pattern accepted any name as the place, and
+    `_subject_kind` labels anything without a system or org word as a person.
+    - `_place_problem` in `rule_based.py` checks every `lives_in` and `office_location`
+      the patterns read. A failed check makes the clause "not understood" with a reason.
+    - Owner (D5): a home needs a person, meaning the speaker ("user") or a capitalised
+      name without a system or org word. An office needs that person, or a team, org or
+      system. "the launch", "the meeting" and "the release" are none of these:
+      `_clean_subject` leaves them lowercase. A pronoun is left to coreference as before.
+    - Value: a date, a month, a year, a quarter (Q1–Q4, H1/H2, FY), a weekday or a bare
+      number is not a place. Neither is a unit or plan word followed by a number ("Sprint
+      14", "Floor 3", "Sector 62", "Building 7", "Phase 2", "Release 5"). These words
+      come from the product rule's `NOT_PRODUCTS` list, now with release, milestone,
+      quarter, Q, H and FY added. That addition also fixes two wrong writes from
+      Decision 49: "The release moved to Q3" had stored `uses_q_version 3`, and "moved
+      to Release 5" had stored `uses_release_version 5`.
+    - Trade-off: "Asha moved to Sector 62" and "The office moved to Building 7" are now
+      not understood, although they can be real addresses. Losing them visibly is better
+      than storing plans and dates as homes. A unit word with no number ("MG Road") and
+      a date after the place ("moved to Mumbai in March 2027") still work.
+    - A capitalised thing at the start of a sentence ("Launch moved to Pune") still
+      looks like a name. This is a known limit.

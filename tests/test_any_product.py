@@ -51,6 +51,8 @@ def test_known_spellings_still_map_to_their_product():
     "Kiran is on Floor 3.", "The office moved to Building 7.", "Asha moved to Sector 62.",
     "The launch moved to March 2027.", "The team moved to Sprint 14.",
     "Rita is no longer on Payments.",
+    # Decision 54: before it, these stored uses_q_version 3 and uses_release_version 5.
+    "The release moved to Q3.", "Billing Service moved to Release 5.",
 ])
 def test_dates_places_and_units_are_not_products(text):
     assert not [c for c in extractor.extract(text) if c.predicate.endswith("_version")]

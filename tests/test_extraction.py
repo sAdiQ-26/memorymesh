@@ -436,3 +436,43 @@ def test_never_is_a_negation_that_says_the_fact_never_held(text, subject, predic
 def test_other_negations_are_not_never():
     claim = one("Kiran no longer works at Infosys.")
     assert claim.negated is True and claim.never is False
+
+
+# Decision 54 (fixed post-hoc after held-out v2): a home or office must be a place, and
+# belong to a person (home) or to a person, team, org or system (office).
+@pytest.mark.parametrize("text, reason", [
+    ("The launch moved to March 2027.", "does not look like a person"),
+    ("The team moved to Sprint 14.", "names a unit or a stage ('Sprint')"),
+    ("The meeting moved to Pune.", "does not look like a person"),
+    ("The release is based in Mumbai.", "does not look like a person"),
+    ("The launch moved to our Pune office.", "is not a person, team, organisation or system"),
+    ("Asha moved to Sector 62.", "names a unit or a stage ('Sector')"),
+    ("Payments team moved to Phase 2.", "names a unit or a stage ('Phase')"),
+    ("Billing Service moved to Release 5.", "names a unit or a stage ('Release')"),
+    ("Rita moved to Q3.", "is a date or a number"),
+    ("Rita moved to 2027.", "is a date or a number"),
+    ("Rita moved to Friday.", "is a date or a number"),
+])
+def test_a_date_a_unit_or_a_thing_is_not_stored_as_a_home_or_office(text, reason):
+    [segment] = extractor.extract_segments(text)
+    assert segment.claims == [] and segment.problem == "unparsed"
+    assert reason in segment.detail
+
+
+@pytest.mark.parametrize("text, subject, predicate, value", [
+    ("Rita moved to Pune.", "Rita", "lives_in", "Pune"),
+    ("The Platform team moved to Bangalore.", "Platform team", "office_location", "Bangalore"),
+    ("I moved to Pune.", "user", "lives_in", "Pune"),
+    ("Server A is based in Mumbai.", "Server A", "office_location", "Mumbai"),
+    ("Kim has relocated to our Munich office.", "Kim", "office_location", "Munich"),
+    ("Asha lives in MG Road.", "Asha", "lives_in", "MG Road"),
+    ("Ravi moved to New York.", "Ravi", "lives_in", "New York"),
+])
+def test_real_homes_and_offices_next_to_those_are_still_read(text, subject, predicate, value):
+    claim = one(text)
+    assert (claim.subject, claim.predicate, claim.object_value) == (subject, predicate, value)
+
+
+def test_a_date_after_the_place_is_still_the_start_of_the_home():
+    claim = one("Rita moved to Mumbai in March 2027.")
+    assert (claim.object_value, claim.valid_from) == ("Mumbai", datetime(2027, 3, 1))
