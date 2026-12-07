@@ -554,3 +554,10 @@ behaviour correct.
       have no memory about you."
     - Only a question with no subject at all ("Which Python versions are in use?") still
       looks at every subject.
+56. **A history question keeps its date** (audit fix 2). "Show the history of Quartzbox
+    in 2024" listed a version that started in 2026: the parser kept only the start of the
+    year, and the history branch ignored dates. The parser now keeps the whole period
+    (`valid_period`, half-open), and `history(..., during=)` lists only claims whose
+    window overlaps it. With nothing in that period, the answer abstains and names it.
+    The full record (rejected and superseded claims included) is still listed when the
+    question has no date.

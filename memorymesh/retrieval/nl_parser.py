@@ -98,6 +98,9 @@ class ParsedQuery:
     # A name in a subject position that matched nothing in memory, or "you" for a
     # first-person question when memory has no "user". The caller abstains.
     unknown_subject: str | None = None
+    # The whole period of a valid-time date, [start, end): "in 2024" is all of 2024. A
+    # history question keeps only claims whose window overlaps it (audit fix 2).
+    valid_period: tuple[datetime, datetime] | None = None
 
 
 def _words(text: str) -> str:
@@ -210,6 +213,7 @@ def parse_question(
                 parsed.as_of_record_time = span.end - timedelta(seconds=1)
             else:
                 parsed.as_of_valid_time = span.start
+                parsed.valid_period = (span.start, span.end)
 
     if HISTORY_RE.search(question):
         parsed.mode = "history"

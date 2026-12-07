@@ -532,3 +532,34 @@ def test_a_stored_value_after_about_is_searched_not_treated_as_a_subject(quartzb
 def test_a_first_person_question_abstains_when_memory_has_no_user(quartzbox, query):
     response = query.ask("Where do I live?")
     assert response.abstained is True and response.abstain_reason == "I have no memory about you."
+
+
+# Audit fix 2: "history of X in 2024" lists only claims valid during 2024.
+@pytest.fixture()
+def two_versions(ingest):
+    ingest("Quartzbox runs Python 3.11.", "wiki", "2024-03-01")
+    ingest("Quartzbox runs Python 3.13.", "wiki", "2025-06-01")
+
+
+@pytest.mark.parametrize("question, values", [
+    ("Show the history of Quartzbox in 2024", ["3.11"]),
+    ("Show the history of Quartzbox in 2025", ["3.11", "3.13"]),
+    ("Show the history of Quartzbox", ["3.11", "3.13"]),
+])
+def test_history_with_a_year_lists_only_claims_valid_that_year(two_versions, query, question,
+                                                               values):
+    assert [entry.value for entry in query.ask(question).history] == values
+
+
+def test_history_of_a_year_with_nothing_valid_abstains_and_says_the_period(two_versions, query):
+    response = query.ask("Show the history of Quartzbox in 2023")
+    assert response.history == [] and response.abstained is True
+    assert response.abstain_reason == (
+        "No recorded history of Quartzbox between 2023-01-01 and 2024-01-01.")
+
+
+def test_a_window_ending_on_the_first_day_of_a_year_is_not_in_that_year(ingest, query):
+    ingest("Quartzbox runs Python 3.11.", "wiki", "2024-03-01")
+    ingest("Quartzbox runs Python 3.13.", "wiki", "2025-01-01")
+    assert [e.value for e in query.ask("Show the history of Quartzbox in 2025").history] == [
+        "3.13"]

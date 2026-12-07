@@ -238,10 +238,13 @@ class QueryService:
         return [a for a in answers if a.found]
 
     def history(self, subject: str, predicate: str | None = None,
-                context: dict | None = None) -> list[TimelineEntry]:
+                context: dict | None = None,
+                during: tuple[datetime, datetime] | None = None) -> list[TimelineEntry]:
         """Every claim ever recorded for a subject (and predicate), oldest validity first.
 
         Includes superseded, rejected and retracted claims: this is the full record.
+        With `during` = [start, end), only claims whose validity window overlaps that
+        period are listed ("history of X in 2024", audit fix 2).
         """
         entity = self.entities.find(subject)
         if entity is None:
@@ -253,6 +256,9 @@ class QueryService:
         for claim in self.session.scalars(query.order_by(Claim.predicate, Claim.valid_from,
                                                          Claim.id)):
             if context and ranking.context_match(context, claim.context) == 0.0:
+                continue
+            if during and not (claim.valid_from < during[1]
+                               and (claim.valid_to is None or claim.valid_to > during[0])):
                 continue
             entries.append(TimelineEntry(
                 claim_id=claim.id, predicate=claim.predicate, value=claim.object_value,
@@ -294,8 +300,11 @@ class QueryService:
         if parsed.mode == "history":
             if parsed.subject:
                 response.history = self.history(parsed.subject, parsed.predicate,
-                                                parsed.context)
-                reason = f"No recorded history of {parsed.subject} {parsed.predicate or ''}"
+                                                parsed.context, parsed.valid_period)
+                period = (f" between {fmt(parsed.valid_period[0])} and "
+                          f"{fmt(parsed.valid_period[1])}" if parsed.valid_period else "")
+                reason = (f"No recorded history of {parsed.subject} "
+                          f"{parsed.predicate or ''}".rstrip() + period + ".")
             else:
                 reason = "A history question needs a subject that is in memory."
         elif parsed.predicate and parsed.subject:
