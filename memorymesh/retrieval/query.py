@@ -41,6 +41,7 @@ from memorymesh.core.schemas import (
 )
 from memorymesh.core.timeutil import Clock, contains, fmt, to_naive_utc
 from memorymesh.engine import confidence as conf
+from memorymesh.engine.dependencies import DependencyManager
 from memorymesh.engine.rules import ESTABLISHED_CONFIDENCE
 from memorymesh.extraction.entities import EntityResolver
 from memorymesh.retrieval import ranking
@@ -91,6 +92,7 @@ class QueryService:
         self.embedder = embedder or HashingEmbedder()
         self.relevance_floor = relevance_floor
         self.entities = EntityResolver(session, self.clock)
+        self.dependencies = DependencyManager(session, registry)
 
     # -- state reconstruction -------------------------------------------------
 
@@ -182,6 +184,11 @@ class QueryService:
             match = ranking.context_match(scope, state.claim.context)
             if match == 0.0:
                 continue
+            if as_of_valid_time is not None and record_time is None:
+                # Asked about a given time: conditions are checked at that time, not now,
+                # so a later change does not flag an earlier answer (Decision 52).
+                state.stale_reason = self.dependencies.problems_at(state.claim, valid_time)
+                state.is_stale = state.stale_reason is not None
             effective = conf.effective_confidence(
                 state.confidence, spec, state.valid_to,
                 conf.last_confirmed(state.claim, record_time), valid_time)

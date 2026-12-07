@@ -5,7 +5,9 @@ from __future__ import annotations
 from datetime import datetime
 
 import pytest
+from sqlalchemy import select
 
+from memorymesh.core.models import Claim, ClaimRevision, DecisionLog
 from memorymesh.retrieval import ranking
 from memorymesh.retrieval.nl_parser import find_predicate, find_subject, parse_question
 from memorymesh.retrieval.query import QueryService
@@ -432,3 +434,57 @@ def test_first_person_question_is_about_the_user(ingest, query):
     response = query.ask("Where do I live?")
     assert response.parsed.subject == "user"
     assert [a.answer.value for a in response.answers] == ["Pune"]
+
+
+# --- staleness at the time asked about (v2, item 5d) ---------------------------------
+
+LIBRARY = "Server A supports legacy-auth-lib (requires Python <= 3.11)."
+
+
+@pytest.fixture()
+def broken_later(ingest):
+    """The library's condition holds until Python 3.12 arrives on 2025-06-01."""
+    ingest("Server A uses Python 3.10.", "wiki", "2025-01-15")
+    ingest(LIBRARY, "wiki", "2025-02-01")
+    ingest("Server A migrated to Python 3.12.", "log", "2025-06-01")
+
+
+def test_an_earlier_time_gets_no_warning_from_a_later_change(broken_later, query):
+    march = query.get("Server A", "supports_library", as_of_valid_time="2025-03-01")
+    assert march.answer.is_stale is False and march.answer.stale_reason is None
+    assert not [u for u in march.uncertainty if "stale" in u]
+    [answer] = query.ask("Did Server A support legacy-auth-lib in March 2025?").answers
+    assert answer.answer.value == "legacy-auth-lib" and answer.answer.is_stale is False
+
+
+def test_a_time_after_the_change_still_warns_and_names_the_date(broken_later, query):
+    july = query.get("Server A", "supports_library", as_of_valid_time="2025-07-01")
+    assert july.answer.is_stale is True
+    assert "but the value on 2025-07-01 is 3.12" in july.answer.stale_reason
+    now = query.get("Server A", "supports_library")  # no time given: the stored flag
+    assert now.answer.is_stale is True and "the current value is 3.12" in now.answer.stale_reason
+
+
+def test_a_question_about_a_past_time_writes_nothing(broken_later, query, session):
+    def counts():
+        return (len(session.scalars(select(DecisionLog)).all()),
+                len(session.scalars(select(ClaimRevision)).all()))
+
+    before = counts()
+    query.get("Server A", "supports_library", as_of_valid_time="2025-03-01")
+    assert counts() == before
+    library = session.scalars(select(Claim).where(Claim.predicate == "supports_library")).one()
+    assert library.is_stale is True  # the stored flag (about now) is unchanged
+
+
+def test_a_chain_of_conditions_is_checked_at_the_time_asked_about(ingest, query):
+    ingest("Server A runs Postgres 14.", "wiki", "2025-01-01")
+    ingest("Server A uses Python 3.10 (requires Postgres >= 14).", "wiki", "2025-01-15")
+    ingest(LIBRARY, "wiki", "2025-02-01")
+    ingest("Server A was downgraded to Postgres 13.", "log", "2025-06-01")
+    now = query.get("Server A", "supports_library")
+    assert now.answer.is_stale and "itself stale" in now.answer.stale_reason
+    march = query.get("Server A", "supports_library", as_of_valid_time="2025-03-01")
+    assert march.answer.is_stale is False
+    july = query.get("Server A", "supports_library", as_of_valid_time="2025-07-01")
+    assert july.answer.is_stale and "itself stale" in july.answer.stale_reason

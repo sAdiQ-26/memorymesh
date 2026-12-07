@@ -484,3 +484,16 @@ behaviour correct.
     and the claim is evaluated at once (it is flagged immediately if the condition
     already fails). A condition the claim already has is not stored twice. A different
     condition is kept next to the old one, and the claim is flagged if either fails.
+52. **Staleness is judged at the time asked about** (v2, item 5d). The stale flag on a
+    claim is about the present. Before, a question about an earlier time showed it
+    anyway. For example, "Did Server A support legacy-auth-lib in March 2025?" warned
+    "the current value is 3.12", because of an upgrade in June.
+    - When a question names a valid time and no record time, `get` now re-checks each
+      answer's conditions at that time with `DependencyManager.problems_at`. A chain is
+      checked at that time too. The warning names the date: "but the value on
+      2025-07-01 is 3.12".
+    - This only reads. The stored flag, its decision log and its revisions are
+      unchanged.
+    - A question with no time keeps the stored flag. A record-time question keeps the
+      flag as it was recorded then (what the system believed).
+    - `history` lists every claim with its current flags, as the full record now.

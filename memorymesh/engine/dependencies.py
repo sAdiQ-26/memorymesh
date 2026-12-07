@@ -23,7 +23,7 @@ from memorymesh.core.models import (
     Action, Claim, ClaimStatus, DecisionLog, Dependency, EdgeType, Entity,
 )
 from memorymesh.core.predicates import REGISTRY, PredicateRegistry, normalize_operator, satisfies
-from memorymesh.core.timeutil import contains
+from memorymesh.core.timeutil import contains, fmt
 from memorymesh.engine.store import add_edge, believed_claims, snapshot
 
 
@@ -68,8 +68,13 @@ class DependencyManager:
                 return scoped
         return current
 
-    def _check(self, dependency: Dependency, dependent: Claim, at: datetime):
-        """Return (problem or None, base claims consulted)."""
+    def _check(self, dependency: Dependency, dependent: Claim, at: datetime,
+               on: str | None = None, base_stale=None):
+        """Return (problem or None, base claims consulted).
+
+        `on` names the date checked when it is not now ("the value on 2025-03-01");
+        `base_stale(claim)` says whether a base claim is stale (default: its flag)."""
+        value = f"the value on {on}" if on else "the current value"
         spec = self.registry.get(dependency.on_predicate)
         entity = self.session.get(Entity, dependency.on_entity_id)
         label = f"{entity.canonical_name} {dependency.on_predicate}"
@@ -84,7 +89,8 @@ class DependencyManager:
             ).first()
             if ever_known is None:
                 return None, []  # nothing known yet: unverified, but not contradicted
-            return f"cannot be verified: no current value for {label} (needs {need})", []
+            missing = f"no value on {on}" if on else "no current value"
+            return f"cannot be verified: {missing} for {label} (needs {need})", []
         for claim in base:
             try:
                 holds = satisfies(spec.value_type, claim.object_value,
@@ -92,12 +98,31 @@ class DependencyManager:
             except ValueError as error:
                 return f"cannot evaluate condition on {label}: {error}", base
             if not holds:
-                return (f"requires {label} {need}, but the current value is "
+                return (f"requires {label} {need}, but {value} is "
                         f"{claim.object_value} (claim #{claim.id})"), base
         for claim in base:
-            if claim.is_stale:
+            if base_stale(claim) if base_stale else claim.is_stale:
                 return f"depends on claim #{claim.id}, which is itself stale", base
         return None, base
+
+    def problems_at(self, claim: Claim, at: datetime,
+                    _seen: frozenset[int] = frozenset()) -> str | None:
+        """Why `claim`'s conditions fail at valid time `at`, or None. Reads only.
+
+        Retrieval uses this for a question about a given time: the stored stale flag is
+        about the present, so a later change must not warn about an earlier time
+        (Decision 52).
+        """
+        seen = _seen | {claim.id}
+        problems = []
+        for dependency in self.dependencies_of(claim.id):
+            problem, _ = self._check(
+                dependency, claim, at, on=fmt(at),
+                base_stale=lambda base: base.id not in seen
+                and self.problems_at(base, at, seen) is not None)
+            if problem:
+                problems.append(problem)
+        return "; ".join(problems) or None
 
     def evaluate_claim(
         self, claim: Claim, at: datetime, recorded_at: datetime, _seen: set[int] | None = None
