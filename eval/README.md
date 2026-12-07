@@ -103,6 +103,13 @@ The runner scores the first decision of each statement.
   the rule-based one when a call fails, so check that calls succeeded before reporting.
 - 86 statements is small. Precision and recall on 2 to 13 labels per action move a lot
   with one case.
+- **Versions of any product (Decision 49, post-hoc after held-out v2)** did not change any
+  number above (re-run: core 59/60, paraphrase 15/26, all 74/86). On the extraction dev
+  set (`.venv/bin/python -m eval.extraction`), 14 new `version_any` items, written by the
+  developer with no product or sentence from held-out v2, score 14/14. The code before
+  the change scores 3/14 on them (only the three "not a version" items). The whole dev set
+  is 76/76. These are development cases, not an independent measure. Held-out v2 was not
+  re-run; its official score stays 9/30.
 
 # Retrieval benchmark (v2, item 4)
 
@@ -157,3 +164,6 @@ Measured on 7 December 2026.
     - A history question with no subject abstains.
     - A question that matches a claim only through words outside the claim's
       subject/predicate/value (for example a synonym) abstains.
+- **After the test run (post-hoc after held-out v2, Decision 49).** The question parser
+  now also reads "MySQL version" and "version of MySQL" for products without a spec of
+  their own. The validation set re-run is still 33/33. The test set was not re-run.

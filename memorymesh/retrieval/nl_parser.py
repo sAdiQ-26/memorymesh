@@ -23,7 +23,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from memorymesh.core.predicates import REGISTRY, PredicateRegistry
+from memorymesh.core.predicates import REGISTRY, PredicateRegistry, version_predicate
 from memorymesh.core.timeutil import DATE_EXPR_RE, parse_date_expr
 from memorymesh.extraction.rule_based import ENVIRONMENTS, USER, use_context
 
@@ -38,6 +38,13 @@ ENV_RE = re.compile(
     r"\b(?:in|on|for)\s+(?:the\s+)?(?P<env>staging|stage|production|prod|development|dev|test|qa)\b",
     re.I)
 REGION_RE = re.compile(r"\bin\s+the\s+(?P<region>[A-Za-z-]+)\s+region\b", re.I)
+# "MySQL version", "version of MySQL": the version of a product with no spec of its own
+# (Decision 49). Products with a spec (Python, Postgres, Node) are found by their keywords.
+_PRODUCT_WORD = r"(?P<prod>[A-Za-z][A-Za-z.-]*[A-Za-z])"
+PRODUCT_VERSION_RES = (
+    re.compile(rf"\bversions?\s+of\s+{_PRODUCT_WORD}", re.I),
+    re.compile(rf"\b{_PRODUCT_WORD}\s+versions?\b", re.I),
+)
 FIRST_PERSON_RE = re.compile(r"\b(?:i|me|my|mine|myself)\b", re.I)
 # "What does Rita prefer for backend work?": the use a preference is for, at the end.
 USE_RE = re.compile(r"\bfor\s+(?P<use>[A-Za-z][\w-]*(?:\s+[A-Za-z][\w-]*){0,2})\s*[?.!]*\s*$")
@@ -106,7 +113,13 @@ def find_predicate(question: str, registry: PredicateRegistry = REGISTRY) -> str
             needle = _words(keyword)
             if needle in haystack and (best is None or len(needle) > best[0]):
                 best = (len(needle), spec.name)
-    return best[1] if best else None
+    if best:
+        return best[1]
+    for pattern in PRODUCT_VERSION_RES:
+        for match in pattern.finditer(question):
+            if match["prod"].lower() not in STOP_WORDS:
+                return version_predicate(match["prod"])
+    return None
 
 
 def parse_question(

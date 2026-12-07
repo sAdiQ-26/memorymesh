@@ -63,7 +63,8 @@ Flow: `IngestionPipeline.ingest` → `Extractor.extract` → entity resolution �
 
 Tests mirror the modules: `test_extraction`, `test_temporal`, `test_conflict_engine`,
 `test_confidence`, `test_dependencies`, `test_retrieval`, `test_graph`, `test_api`,
-`test_models`, `test_demo_e2e`, `test_predicate_matching`, `test_agent`, `test_eval`. Shared fixtures are in `tests/conftest.py`
+`test_models`, `test_demo_e2e`, `test_predicate_matching`, `test_agent`, `test_eval`,
+`test_negation_and_hedging`, `test_any_product`. Shared fixtures are in `tests/conftest.py`
 (`ingest(text, source_key, when)` is the main one).
 
 ## Invariants. Do not break these.
@@ -130,7 +131,8 @@ Tests mirror the modules: `test_extraction`, `test_temporal`, `test_conflict_eng
   and has a thin margin (weakest true variant 0.741). Wrong products score up to 0.766
   against `uses_node_version`; only the distinctive-word guard in
   `PredicateRegistry.canonical` keeps them apart. `tests/test_predicate_matching.py` pins
-  the scores; re-measure if you swap in real embeddings.
+  the scores; re-measure if you swap in real embeddings. A name of the form
+  `uses_<product>_version` never reaches the embedder (Decision 49).
 - Every ingest first re-checks all dependencies at its record time
   (`DependencyManager.recheck_all`), so MARK_STALE rows can appear on an unrelated ingest
   when a future-dated change's date has passed.

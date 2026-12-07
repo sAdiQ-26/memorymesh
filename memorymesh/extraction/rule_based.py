@@ -33,9 +33,11 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 
-from memorymesh.core.predicates import normalize_operator, slugify
+from memorymesh.core.predicates import (
+    PRODUCT_ALIASES, normalize_operator, product_key, slugify,
+)
 from memorymesh.core.timeutil import (
-    DATE_EXPR_RE, RELATIVE_EXPR_RE, UNKNOWN_START, DateSpan, parse_date_expr,
+    DATE_EXPR_RE, MONTHS, RELATIVE_EXPR_RE, UNKNOWN_START, DateSpan, parse_date_expr,
     parse_relative_date, utcnow,
 )
 from memorymesh.extraction.base import (
@@ -46,13 +48,23 @@ BASE_CONFIDENCE = 0.95
 GENERIC_CONFIDENCE = 0.8
 HEDGE_FACTOR = 0.6 / 0.95  # a hedged clean match ends up at 0.6
 
-PRODUCTS = {
-    "python": "python", "py": "python",
-    "postgres": "postgres", "postgresql": "postgres", "pg": "postgres",
-    "node": "node", "nodejs": "node", "node.js": "node",
-}
-_PRODUCT_WORDS = r"python|py|postgresql|postgres|pg|node\.js|nodejs|node"
+# A product is any capitalised name directly before a version number ("MySQL 8.0",
+# "Vue 3", "Node.js 20"), or a known spelling in any case ("py 3.12", "pg 15"). Not a
+# fixed list of products (Decision 49).
+_KNOWN_PRODUCTS = "|".join(re.escape(name) for name in sorted(
+    set(PRODUCT_ALIASES) | set(PRODUCT_ALIASES.values()), key=len, reverse=True))
+_NAMED_PRODUCT = r"(?-i:[A-Z][A-Za-z]*(?:[.-][A-Za-z]+)*)"
+_PRODUCT_WORDS = rf"{_KNOWN_PRODUCTS}|{_NAMED_PRODUCT}"
 _PRODUCT = rf"(?P<prod>{_PRODUCT_WORDS})"
+# Capitalised words before a number that name a date, a place or a unit, not a product:
+# "moved to March 2027", "is on Floor 3", "moved to Sector 62".
+NOT_PRODUCTS = frozenset(MONTHS) | {
+    "floor", "level", "sector", "block", "building", "tower", "wing", "phase", "room",
+    "suite", "unit", "flat", "house", "plot", "rack", "row", "bay", "desk", "zone", "gate",
+    "platform", "terminal", "station", "road", "street", "lane", "route", "line", "ward",
+    "team", "group", "batch", "shift", "sprint", "week", "day", "year", "class", "grade",
+    "stage", "step", "version", "page", "chapter",
+}
 _VER = r"v?(?P<ver>\d+(?:\.\d+)*)"
 
 ENVIRONMENTS = {
@@ -191,7 +203,8 @@ VERSION_RE = re.compile(
     rf"^(?P<subj>.+?)\s+(?:(?P<bounded>{_BOUNDED})|(?:{_STATE}))\s+{_PRODUCT}\s*{_VER}$", re.I)
 VERSION_SWITCH_RE = re.compile(
     rf"^(?P<subj>.+?)\s+(?:has\s+|was\s+)?(?:switched|moved|migrated|upgraded|went|changed)"
-    rf"\s+from\s+{_PRODUCT}\s*v?\d+(?:\.\d+)*\s+to\s+(?:(?:{_PRODUCT_WORDS})\s*)?{_VER}$", re.I)
+    rf"\s+from\s+{_PRODUCT}\s*v?\d+(?:\.\d+)*\s+to\s+(?:(?P<prod2>{_PRODUCT_WORDS})\s*)?{_VER}$",
+    re.I)
 # "We upgraded Server N to Postgres 17": the thing upgraded is the subject.
 VERSION_AGENT_RE = re.compile(
     rf"^(?:we|they|i|user|the\s+team|someone|ops|devops|admins?)\s+(?:have\s+|has\s+)?"
@@ -199,7 +212,7 @@ VERSION_AGENT_RE = re.compile(
     rf"\s+to\s+{_PRODUCT}\s*{_VER}$", re.I)
 # Only for negations: "doesn't use Postgres anymore" names no version.
 VERSION_ANY_RE = re.compile(
-    rf"^(?P<subj>.+?)\s+(?:uses|runs|runs\s+on|is\s+on|is\s+running)\s+{_PRODUCT}$", re.I)
+    rf"^(?P<subj>.+?)\s+(?P<verb>uses|runs|runs\s+on|is\s+on|is\s+running)\s+{_PRODUCT}$", re.I)
 SUPPORTS_RE = re.compile(
     r"^(?P<subj>.+?)\s+supports\s+(?:the\s+)?(?:library\s+)?(?P<lib>[\w.+-]+)(?:\s+library)?$",
     re.I,
@@ -276,6 +289,12 @@ CONTINUATION_VERBS = {
 def _clean_subject(subject: str) -> str:
     subject = re.sub(r"\s+", " ", subject).strip(" ,")
     return re.sub(r"^the\s+", "", subject, flags=re.I)
+
+
+def _product(name: str) -> str | None:
+    """The product in a version predicate ("MySQL" -> "mysql"), or None for a word that
+    names a date, a place or a unit."""
+    return None if name.lower() in NOT_PRODUCTS else product_key(name)
 
 
 def _subject_kind(subject: str) -> str:
@@ -488,8 +507,11 @@ class RuleBasedExtractor:
             attempts.append(f"{subject} {verb} {rest}")
         if predicate.startswith("uses_") and predicate.endswith("_version"):
             product = predicate[len("uses_"):-len("_version")]
-            attempts.append(re.sub(r"\b(v?\d+(?:\.\d+)+|\d+)\s*([.!?]?)$",
-                                   rf"{product} \1\2", f"{subject} {rest}"))
+            name = "-".join(part.capitalize() for part in product.split("_"))
+            with_product = re.sub(r"\b(v?\d+(?:\.\d+)+|\d+)\s*([.!?]?)$", rf"{name} \1\2", rest)
+            # "... and Server N runs 5.7" has its own subject: only the product is missing
+            attempts.insert(0, with_product)
+            attempts.append(f"{subject} {with_product}")
             attempts.append(f"{subject} uses {rest}")
         for attempt in attempts:
             found = self._read_clause(attempt, reference_time, sentence, hedged)
@@ -509,7 +531,7 @@ class RuleBasedExtractor:
 
         dependencies: list[DependencyCondition] = []
         for match in DEPENDENCY_RE.finditer(core):
-            product = PRODUCTS.get(match["prod"].lower())
+            product = _product(match["prod"])
             if product:
                 dependencies.append(DependencyCondition(
                     predicate=f"uses_{product}_version",
@@ -644,16 +666,21 @@ class RuleBasedExtractor:
     @staticmethod
     def _match(core: str, negated: bool = False) -> list[Match]:
         """The facts stated by a plain present-tense clause, tried in order."""
-        m = VERSION_RE.match(core) or VERSION_SWITCH_RE.match(core) \
-            or VERSION_AGENT_RE.match(core)
-        if m:
-            product = PRODUCTS[m["prod"].lower()]
-            bounded = bool(m.groupdict().get("bounded"))
-            return [Match(_clean_subject(m["subj"]), "system", f"uses_{product}_version",
-                          m["ver"], bounded=bounded)]
+        for pattern in (VERSION_RE, VERSION_SWITCH_RE, VERSION_AGENT_RE):
+            m = pattern.match(core)
+            product = _product(m["prod"]) if m else None
+            if product and m.groupdict().get("prod2") and _product(m["prod2"]) != product:
+                product = None  # "from MySQL 5.7 to Postgres 16": not a new MySQL version
+            if product:
+                bounded = bool(m.groupdict().get("bounded"))
+                return [Match(_clean_subject(m["subj"]), "system", f"uses_{product}_version",
+                              m["ver"], bounded=bounded)]
         m = VERSION_ANY_RE.match(core) if negated else None
-        if m:
-            product = PRODUCTS[m["prod"].lower()]
+        product = _product(m["prod"]) if m else None
+        if product and re.sub(r"\s+", " ", m["verb"].lower()) == "is on" \
+                and not re.fullmatch(_KNOWN_PRODUCTS, m["prod"], re.I):
+            product = None  # "is no longer on Payments": a team or a place, not a product
+        if product:
             return [Match(_clean_subject(m["subj"]), "system", f"uses_{product}_version", "")]
 
         m = SUPPORTS_RE.match(core)

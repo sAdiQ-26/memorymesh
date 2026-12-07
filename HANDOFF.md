@@ -103,8 +103,8 @@ Behaviour (deliberate simplifications; each is noted under "Decisions" in ARCHIT
 
 Extraction and language:
 
-8. **The rule-based extractor knows a fixed set of sentence shapes**: versions of Python,
-   Postgres and Node; office location; team and department; supported libraries; spoken
+8. **The rule-based extractor knows a fixed set of sentence shapes**: versions of any
+   one-word capitalised product (ARCHITECTURE Decision 49); office location; team and department; supported libraries; spoken
    languages; birthplace; and "X's attribute is value". Only the version patterns have a
    bounded form. Anything else is logged as UNPARSED. Measured: 13 of 26 paraphrased
    statements handled (`eval/README.md`).

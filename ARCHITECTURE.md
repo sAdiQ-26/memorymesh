@@ -434,3 +434,29 @@ behaviour correct.
     favour made it active next to the winner (two believed values in a one-value slot).
     `resolve_conflict` now also refuses to keep a claim that is already retracted, which
     covers databases written before the change.
+49. **A version of any product is understood** (post-hoc after held-out v2). Before,
+    only Python, Postgres and Node had version patterns. Now any capitalised name directly
+    before a version number is a product: "Gateway upgraded to Nginx 1.25" stores
+    `uses_nginx_version = 1.25`. The verbs are the existing ones: runs, uses, is on, is
+    running, upgraded/migrated/moved/switched to, "We upgraded X to …", and the negations
+    ("no longer runs", "doesn't use … anymore").
+    - Python, Postgres and Node keep their own specs. `PRODUCT_ALIASES` only maps other
+      spellings (py, pg, postgresql, nodejs), and those are also read in lower case.
+    - Any other `uses_<product>_version` gets the same spec from
+      `PredicateRegistry.get` (one value at a time, time-varying, version values), so a
+      newer version supersedes. It is not added to the registry.
+    - `canonical` never sends a version name to the embedder. One product's version is
+      never mapped onto another's.
+    - A month or a word for a place or a unit (Floor, Sector, Building, Sprint…) before a
+      number is not a product.
+    - "is no longer on X" without a version is read only for the three known products
+      ("is no longer on Payments" is about a team).
+    - A switch between two products ("from MySQL 5.7 to Postgres 16") is not understood.
+      Before, it stored the second number as the first product's version.
+    - The question parser reads "MySQL version" and "version of MySQL".
+    - The version continuation now keeps a later clause's own subject ("… and Server H
+      runs 5.7" was stored under "Server G Server H").
+    - Known limits: product names in lower case or of two words ("Spring Boot") are not
+      read, and "has been on X since …" has no pattern. The dev cases (`version_any` in
+      `eval/extraction_dev.yaml`) and `tests/test_any_product.py` use the developer's own
+      products. Held-out v2 was not re-run; its official score stays 9/30.

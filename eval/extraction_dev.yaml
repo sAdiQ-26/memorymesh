@@ -107,6 +107,40 @@ items:
      claims: [{subject: Server S, predicate: uses_python_version, value: "3.8", negated: true}]}
   - {text: "Server T doesn't use Postgres anymore.", tag: negation,
      claims: [{subject: Server T, predicate: uses_postgres_version, value: "", negated: true}]}
+  # --- versions of any product (version_any). Added post-hoc, after held-out v2 showed
+  # that only Python, Postgres and Node were understood (Decision 49). Written by the
+  # developer, with no product or sentence from held-out v2. The last three are not
+  # versions and must not be read as one.
+  - {text: "Server G runs MySQL 8.0.", tag: version_any,
+     claims: [{subject: Server G, predicate: uses_mysql_version, value: "8.0"}]}
+  - {text: "Gateway upgraded to Nginx 1.25.", tag: version_any,
+     claims: [{subject: Gateway, predicate: uses_nginx_version, value: "1.25"}]}
+  - {text: "The web app moved to Vue 3.", tag: version_any,
+     claims: [{subject: web app, predicate: uses_vue_version, value: "3"}]}
+  - {text: "Billing API is on Elixir 1.16.", tag: version_any,
+     claims: [{subject: Billing API, predicate: uses_elixir_version, value: "1.16"}]}
+  - {text: "Server G was upgraded to MySQL 8.4 in March 2026.", tag: version_any,
+     claims: [{subject: Server G, predicate: uses_mysql_version, value: "8.4",
+               valid_from: 2026-03-01}]}
+  - {text: "We upgraded Gateway to Envoy 1.30.", tag: version_any,
+     claims: [{subject: Gateway, predicate: uses_envoy_version, value: "1.30"}]}
+  - {text: "Server H switched from MySQL 5.7 to 8.0.", tag: version_any,
+     claims: [{subject: Server H, predicate: uses_mysql_version, value: "8.0"}]}
+  - {text: "Ledger API is running Nginx v1.25.4 in staging.", tag: version_any,
+     claims: [{subject: Ledger API, predicate: uses_nginx_version, value: "1.25.4",
+               context: {environment: staging}}]}
+  - {text: "Server G runs MySQL 8.0 and Server H runs 5.7.", tag: version_any,
+     claims: [{subject: Server G, predicate: uses_mysql_version, value: "8.0"},
+              {subject: Server H, predicate: uses_mysql_version, value: "5.7"}]}
+  - {text: "Search API no longer runs Elasticsearch 7.", tag: version_any,
+     claims: [{subject: Search API, predicate: uses_elasticsearch_version, value: "7",
+               negated: true}]}
+  - {text: "Gateway doesn't use Nginx anymore.", tag: version_any,
+     claims: [{subject: Gateway, predicate: uses_nginx_version, value: "", negated: true}]}
+  - {text: "Kiran is on Floor 3.", tag: version_any, claims: [], problem: unparsed}
+  - {text: "Rita is no longer on Payments.", tag: version_any, claims: [], problem: unparsed}
+  - {text: "We plan to move Gateway to Envoy 2 next quarter.", tag: version_any, claims: [],
+     problem: unparsed}
   - {text: "Probably Server U runs Python 3.10.", tag: hedge,
      claims: [{subject: Server U, predicate: uses_python_version, value: "3.10", hedged: true}]}
   - {text: "Server V might be running Node 20.", tag: hedge,

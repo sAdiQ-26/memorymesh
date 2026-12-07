@@ -65,6 +65,28 @@ def _version_predicate(product: str, *keywords: str) -> PredicateSpec:
     )
 
 
+# Versions of any product use the predicate uses_<product>_version (Decision 49). Python,
+# Postgres and Node have specs below; any other product gets the same kind of spec from
+# `PredicateRegistry.get`. These are only other spellings of a product's name.
+PRODUCT_ALIASES = {
+    "py": "python", "postgresql": "postgres", "pg": "postgres",
+    "nodejs": "node", "node.js": "node", "node_js": "node",
+}
+VERSION_PREDICATE_RE = re.compile(r"uses_(?P<product>[a-z0-9]+(?:_[a-z0-9]+)*)_version")
+
+
+def product_key(name: str) -> str:
+    """The product part of a version predicate: "MySQL" -> "mysql", "pg" -> "postgres"."""
+    text = name.strip().lower()
+    key = slugify(text)
+    return PRODUCT_ALIASES.get(text, PRODUCT_ALIASES.get(key, key))
+
+
+def version_predicate(product: str) -> str:
+    """"MySQL" -> "uses_mysql_version"."""
+    return f"uses_{product_key(product)}_version"
+
+
 DEFAULT_SPECS: tuple[PredicateSpec, ...] = (
     _version_predicate("python", "python", "py"),
     _version_predicate("postgres", "postgres", "postgresql", "pg"),
@@ -170,7 +192,8 @@ class PredicateRegistry:
     def canonical(self, name: str, embedder=None, threshold: float = 0.72) -> str:
         """Map a predicate name to its registered form.
 
-        Exact name, then alias, then (if an embedder is given) the most similar
+        Exact name, then alias, then a product version ("uses_pg_version" is postgres;
+        never sent to the embedder), then (if an embedder is given) the most similar
         registered name or alias above `threshold`. Otherwise the name is kept.
 
         Only options whose distinctive words all appear in the name are
@@ -185,6 +208,9 @@ class PredicateRegistry:
             return key
         if key in self._aliases:
             return self._aliases[key]
+        version = VERSION_PREDICATE_RE.fullmatch(key)
+        if version:  # one product's version is never another's ("uses_pg_version": postgres)
+            return version_predicate(version["product"])
         if embedder is not None:
             options = [o for o in list(self._specs) + list(self._aliases)
                        if shares_distinctive_words(key, o)]
@@ -200,6 +226,10 @@ class PredicateRegistry:
         spec = self._specs.get(name)
         if spec is not None:
             return spec
+        version = VERSION_PREDICATE_RE.fullmatch(name)
+        if version:  # a product with no spec of its own: same rules as Python's version
+            product = version["product"]
+            return _version_predicate(product, product.replace("_", " "))
         return PredicateSpec(
             name=name, cardinality=Cardinality.MULTI, time_varying=False,
             half_life_days=None, value_type=ValueType.STRING,
