@@ -563,3 +563,27 @@ def test_a_window_ending_on_the_first_day_of_a_year_is_not_in_that_year(ingest, 
     ingest("Quartzbox runs Python 3.13.", "wiki", "2025-01-01")
     assert [e.value for e in query.ask("Show the history of Quartzbox in 2025").history] == [
         "3.13"]
+
+
+# Audit fix 5: "Where is X based?" reads the slot that "X is based in" writes (ADR 0007).
+@pytest.mark.parametrize("statement, question, predicate, value", [
+    ("Rita is based in Delhi.", "Where is Rita based?", "lives_in", "Delhi"),
+    ("I'm based in Goa.", "Where am I based?", "lives_in", "Goa"),
+    ("Server K is based in Frankfurt.", "Where is Server K based?", "office_location",
+     "Frankfurt"),
+    ("The Atlas team is based in Berlin.", "Where is the Atlas team based?", "office_location",
+     "Berlin"),
+])
+def test_based_in_round_trips_from_statement_to_question(ingest, query, statement, question,
+                                                         predicate, value):
+    written = ingest(statement, "hr", "2025-01-01").claim
+    response = query.ask(question)
+    assert written.predicate == response.parsed.predicate == predicate
+    assert [a.answer.value for a in response.answers if a.found] == [value]
+
+
+def test_an_explicit_office_question_about_a_person_still_reads_the_office(ingest, query):
+    ingest("Kim has relocated to our Munich office.", "hr", "2025-01-01")
+    response = query.ask("Where is Kim's office based?")
+    assert response.parsed.predicate == "office_location"
+    assert [a.answer.value for a in response.answers if a.found] == ["Munich"]

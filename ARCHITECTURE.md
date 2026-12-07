@@ -582,3 +582,11 @@ behaviour correct.
     lost its hedged flag (which decides whether a claim counts as hedged). One helper,
     `copy_evidence` in `pipeline.py`, now copies every column except `id` and
     `claim_id`, so a column added later is carried too.
+59. **"Where is X based?" reads the slot "X is based in" writes** (audit fix 5). The
+    question parser mapped the keyword "based" to `office_location` for everyone, while
+    the extractor (D5, ADR 0007) writes `lives_in` for a person. So "Rita is based in
+    Delhi" followed by "Where is Rita based?" found nothing. The parser now uses the
+    extractor's own person test (`looks_like_person`): for a person, a "based" question
+    reads `lives_in`; an explicit "office" keeps `office_location`; teams, orgs and
+    systems keep `office_location`. There is no fallback: "Where is Kim based?" for a
+    person with only an office abstains rather than answering from the other slot.

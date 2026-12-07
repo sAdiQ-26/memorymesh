@@ -31,7 +31,9 @@ from memorymesh.core.predicates import (
     PRODUCT_ALIASES, REGISTRY, PredicateRegistry, version_predicate,
 )
 from memorymesh.core.timeutil import DATE_EXPR_RE, MONTHS, parse_date_expr
-from memorymesh.extraction.rule_based import ENVIRONMENTS, USER, favourite_use, use_context
+from memorymesh.extraction.rule_based import (
+    ENVIRONMENTS, USER, favourite_use, looks_like_person, use_context,
+)
 
 HISTORY_RE = re.compile(
     r"\b(history|timeline|over\s+time|changes?|changed|evolution|evolved|all\s+versions)\b", re.I)
@@ -68,6 +70,10 @@ NAMED_SUBJECT_RES = (
                r"|details|info|information|history|timeline|changes)\s+(?i:about|of|for|on)"
                rf"\s+(?:(?i:the)\s+)?{_NAME}"),
 )
+# "Where is Rita based?" asks where Rita lives, as "Rita is based in Delhi" says (D5,
+# ADR 0007); an explicit "office" keeps the office (audit fix 5).
+BASED_RE = re.compile(r"\bbased\b", re.I)
+OFFICE_WORD_RE = re.compile(r"\boffices?\b", re.I)
 WEEKDAYS = frozenset({"monday", "tuesday", "wednesday", "thursday", "friday", "saturday",
                       "sunday"})
 # "What does Rita prefer for backend work?": the use a preference is for, at the end.
@@ -184,6 +190,10 @@ def parse_question(
         parsed.unknown_subject = ("you" if SPEAKER_RE.search(question)
                                   else find_unknown_subject(question, registry))
     parsed.predicate = find_predicate(question, registry)
+    if (parsed.predicate == "office_location" and parsed.subject
+            and BASED_RE.search(question) and not OFFICE_WORD_RE.search(question)
+            and looks_like_person(parsed.subject)):
+        parsed.predicate = "lives_in"
 
     removed: list[tuple[int, int]] = []
     env = ENV_RE.search(question)

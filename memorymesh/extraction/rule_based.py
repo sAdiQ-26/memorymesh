@@ -389,7 +389,7 @@ def _subject_problem(subject: str, first_person: bool = False) -> str | None:
     return None
 
 
-def _looks_like_person(subject: str) -> bool:
+def looks_like_person(subject: str) -> bool:
     """A person is the speaker or a capitalised name without a system or org word.
     "the launch" or "the meeting" is not: `_clean_subject` leaves "launch" and "meeting"."""
     return subject == USER or (subject[:1].isupper() and _subject_kind(subject) == "person")
@@ -403,7 +403,7 @@ def _place_problem(predicate: str, subject: str, value: str) -> str | None:
     """
     if predicate not in PLACE_PREDICATES:
         return None
-    if not PRONOUN_RE.fullmatch(subject) and not _looks_like_person(subject):
+    if not PRONOUN_RE.fullmatch(subject) and not looks_like_person(subject):
         if predicate == "lives_in":
             return (f"'{subject}' does not look like a person, so '{value}' cannot be read "
                     "as where they live")
