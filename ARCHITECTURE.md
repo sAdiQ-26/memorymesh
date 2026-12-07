@@ -12,9 +12,9 @@
   CANDIDATE MATCH    resolve the entity; load believed claims for the same
         |            subject + predicate ("slot" = same scope, plus other scopes)
         v
-  CLASSIFY           ConflictEngine: 12 ordered rules, first match wins
+  CLASSIFY           ConflictEngine: 14 ordered rules, first match wins
         |            -> ADD / CORROBORATE / SUPERSEDE / RETROACTIVE_INSERT /
-        |               REFINE / COEXIST / CONTRADICT / REJECT
+        |               REFINE / COEXIST / CONTRADICT / REJECT / END
         v
   APPLY + AUDIT      write claim, evidence, edges, conflict; recompute confidence;
         |            append claim_revisions; write one decision_log row
@@ -361,8 +361,11 @@ behaviour correct.
     learned that day. `as_of_valid_time` means the start of the day.
 32. **In a tie, the claim recorded first is listed first** (contested claims have equal
     scores).
-33. **`/demo/run` always uses the rule-based extractor** and fixes the API clock at the
-    scenario's date, so the result is reproducible and matches the report.
+33. **`/demo/run` always uses the rule-based extractor** and runs in the demo workspace,
+    whose clock is fixed at the scenario's date, so the result is reproducible and
+    matches the report. (Until v2 item 1 it reset the only database and fixed the clock
+    for every client; now the real workspace and its clock are never touched. See
+    `docs/adr/0003-demo-in-its-own-workspace.md`.)
 34. **Python 3.12+ and SQLAlchemy 2.0 or 2.1.** Developed on Python 3.14 with SQLAlchemy 2.1.
 35. **Entity name keys keep letters of every script.** `name_key` applies NFKC, casefolds,
     drops a leading "the" and keeps only letters and digits, so "server a", "Server-A" and
@@ -393,8 +396,9 @@ behaviour correct.
     settles that conflict for the other side.
 39. **Future-dated changes are re-checked on the next write.** Every ingestion re-checks
     all dependencies at its record time before it starts; no background scheduler.
-40. **One writer at a time.** The API holds a process-wide lock from the first read of a
-    slot to the commit, for ingestion, resolution, entity upserts, recheck and the demo.
+40. **One writer at a time.** The API holds a lock from the first read of a slot to the
+    commit, for ingestion, resolution, entity upserts, recheck and the demo. Since v2
+    item 1 there is one lock per workspace (`Workspace.write_lock`).
     Without it, concurrent requests for a new entity both tried to create it. This does
     not cover several worker processes; run one.
 41. **First person is one entity, `user`** (v2, D7). "I", "I'm", "I've", "my" and "me" at

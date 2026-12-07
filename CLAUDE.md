@@ -51,20 +51,26 @@ Flow: `IngestionPipeline.ingest` → `Extractor.extract` → entity resolution �
 | Sentence patterns understood without an LLM | `memorymesh/extraction/rule_based.py` |
 | LLM extraction and the conflict judge | `memorymesh/extraction/llm.py`, selection in `extraction/__init__.py` |
 | Tables and enums | `memorymesh/core/models.py` |
-| Query behaviour, answer text | `memorymesh/retrieval/query.py` |
-| Question parsing | `memorymesh/retrieval/nl_parser.py` |
-| Ranking constants | `memorymesh/retrieval/ranking.py` |
+| Query behaviour, answer text, abstention, staleness at a past date | `memorymesh/retrieval/query.py` |
+| Question parsing (first person, "favourite", product versions) | `memorymesh/retrieval/nl_parser.py` |
+| Ranking constants, relevance floor (0.65) | `memorymesh/retrieval/ranking.py` |
+| Per-segment outcomes, retry of a segment not understood | `pipeline.py` (`ingest`, `retry_unparsed`), `core/schemas.py` (`Outcome`) |
+| Workspaces (real and demo), per-workspace write lock | `memorymesh/api/workspace.py`, `api/deps.py` |
 | API routes | `memorymesh/api/routes/*.py`; response shapes in `core/schemas.py` and `api/serializers.py` |
 | Graph export | `memorymesh/graph/graph_store.py` |
 | UI | `memorymesh/ui/` (`index.html`, `app.js`, `style.css`; no build step) |
 | Demo | `memorymesh/demo/scenario.yaml`, runner in `memorymesh/demo/run.py` |
 | Agent tools (remember, recall, explain) and chat loop | `memorymesh/agent/tools.py`, `memorymesh/agent/chat.py` |
 | Benchmark cases and scoring | `eval/cases.yaml`, `eval/run.py`; numbers in `eval/README.md` |
+| Extraction dev set, retrieval sets | `eval/extraction_dev.yaml`, `eval/questions_dev.yaml` (`questions_test.yaml`: run once, do not tune on it) |
+| Held-out sets (run once each, never re-run as official) | `eval/heldout.py`; graded results in `eval/heldout_results.md`, `eval/heldout_v2_results.md`. Never read the `.jsonl` item files while writing rules |
+| Design decisions as ADRs; demo script; final report | `docs/adr/`, `docs/DEMO_SCRIPT.md`, `docs/FINAL_REPORT.md` |
 
 Tests mirror the modules: `test_extraction`, `test_temporal`, `test_conflict_engine`,
 `test_confidence`, `test_dependencies`, `test_retrieval`, `test_graph`, `test_api`,
 `test_models`, `test_demo_e2e`, `test_predicate_matching`, `test_agent`, `test_eval`,
-`test_negation_and_hedging`, `test_any_product`. Shared fixtures are in `tests/conftest.py`
+`test_negation_and_hedging`, `test_any_product`, `test_demo_isolation`,
+`test_ingest_outcomes`. Shared fixtures are in `tests/conftest.py`
 (`ingest(text, source_key, when)` is the main one).
 
 ## Invariants. Do not break these.
@@ -120,8 +126,10 @@ Tests mirror the modules: `test_extraction`, `test_temporal`, `test_conflict_eng
 
 - There is no module-level FastAPI `app`. Use `create_app()` or
   `uvicorn memorymesh.api.main:create_app --factory`.
-- After `POST /demo/run` the API clock is fixed at 2025-09-01 until `POST /demo/reset` or
-  a restart. New statements ingested in that state are recorded at that date.
+- The API has two workspaces (`api/workspace.py`): the real one, and an in-memory demo
+  one chosen by the header `X-MemoryMesh-Workspace: demo`. No header always means the
+  real workspace. `/demo/run` and `/demo/reset` only touch the demo workspace, whose clock
+  is fixed at the scenario's 2025-09-01; the real workspace keeps its own clock.
 - A bounded retroactive insert creates two claims from one decision: the inserted claim
   (`new_claim_id`) and a continuation of the predecessor (listed in `affected_claim_ids`).
 - "Stale" is a flag on a claim, not a status. The UI and graph show it as a status via
@@ -141,7 +149,8 @@ Tests mirror the modules: `test_extraction`, `test_temporal`, `test_conflict_eng
   rejected rows stay rejected. Claims retracted by hand are never pooled.
 - `MEMORYMESH_AUTO_RESOLVE=1` (or `IngestionPipeline(auto_resolve=True)`) turns on
   automatic conflict resolution. It is off in tests and the demo unless a test enables it.
-- API write routes hold `app.state.write_lock` until commit. Any new write route must too.
+- API write routes hold their workspace's lock (`Depends(get_write_lock)`) until commit.
+  Any new write route must too.
 - `.env` files are not loaded automatically; variables must be in the process environment.
 - pytest prints one deprecation warning from Starlette's test client about `httpx`. It is
   harmless.

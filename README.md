@@ -15,12 +15,15 @@ Jun 2025, deploy log:  "Server A migrated to Python 3.12." -> SUPERSEDE
 "What does Server A run?"                      -> 3.12
 "What did it run as of March 2025?"            -> 3.10
 "What did the system believe on May 1?"        -> 3.10, and it was still considered current
+"What is Server A's favourite opera?"          -> no answer (abstains, with the reason)
 ```
 
 For each statement it chooses one action: **ADD**, **CORROBORATE**, **SUPERSEDE**,
-**RETROACTIVE_INSERT**, **REFINE**, **COEXIST**, **CONTRADICT** or **REJECT**. The choice
-is made by an ordered list of twelve named rules, not by a model, so every decision is
-reproducible and explained in an audit log.
+**RETROACTIVE_INSERT**, **REFINE**, **COEXIST**, **CONTRADICT**, **REJECT** or **END** (a
+negation closes the claim it denies). The choice is made by an ordered list of 14 named
+rules, not by a model, so every decision is reproducible and explained in an audit log.
+A sentence the system cannot read is reported as **not understood**, with a reason, and
+can be retried. It is never silently dropped.
 
 ## What it does
 
@@ -29,14 +32,17 @@ reproducible and explained in an audit log.
 | Temporal validity | Every claim has a validity window. Old values are closed, never deleted. |
 | Bitemporal queries | "What was true in March?" and "what did we believe in March?" are different questions with different answers. |
 | Late-arriving facts | "It briefly ran 3.11 in April", learned in July, is inserted into the past timeline. Arrival order does not change the final timeline. |
-| Context | Postgres 16 in staging and Postgres 14 in production coexist. |
-| Contradictions | Two credible sources that disagree about the same period are both kept, marked contested and penalised until someone resolves the conflict (or, opt-in, until one side's evidence clearly dominates). |
+| Context | Postgres 16 in staging and Postgres 14 in production coexist. A preference can have a use: "prefers Python for data work" and "prefers Rust for services" coexist. |
+| Contradictions | Two credible sources that disagree about the same period are both kept, marked contested and penalised until someone resolves the conflict (or, opt-in, until one side's evidence clearly dominates). A hedged statement ("maybe Rita moved to Pune") can dispute a firm claim but never replace it. |
+| Negation | "Server R no longer runs Python 3.9" and "Kiran left Flipkart" close the matching claim at the statement's date (END). A negation is never stored as a positive fact. "Never" is logged, not applied (see `docs/adr/0006`). |
 | Rejection | Hearsay against well-supported facts, and temporally impossible claims, are stored as rejected with a reason. Enough independent weak sources saying the same thing pool their support and can contest a claim. |
+| No silent loss | Each sentence and clause gets its own outcome (accepted, corroborated, superseded, rejected, disputed, ended, nothing to close, ambiguous, not understood). The response says when an input was only partly understood; a failed segment can be edited and retried. |
 | Confidence | Source reliability × extraction confidence, combined across independent sources with noisy-OR, reduced by open contradictions, decayed over time when read. |
-| Dependencies | "Supports legacy-auth-lib (requires Python <= 3.11)" is flagged stale when Python moves to 3.12, and cleared if the condition holds again. A change announced for a future date takes effect once that date arrives. |
-| Provenance | Every answer comes with its sources, validity window, confidence and open conflicts. Every change writes a decision-log row. |
+| Dependencies | "Supports legacy-auth-lib (requires Python <= 3.11)" is flagged stale when Python moves to 3.12, and cleared if the condition holds again. A question about an earlier date is judged against the values at that date. |
+| Retrieval | Every constraint of a question (subject, attribute, scope, preference use, date) is kept. When memory has no answer, the system abstains and says why. |
+| Provenance | Every answer comes with its sources, the message reference, validity window, confidence and open conflicts. Every change writes a decision-log row. |
 | Agent tools | `remember`, `recall`, `explain` with JSON tool schemas, and a chat loop that shows answers changing as memory learns. |
-| Measured | A labelled benchmark of 86 statements reports precision and recall per action (`eval/`). |
+| Measured | Hand-graded held-out sets, written by the project owner and run once each, plus labelled decision, extraction and retrieval benchmarks (`eval/`). The numbers are below, including the weak ones. |
 
 ## Quick start
 
@@ -48,26 +54,28 @@ python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 
 .venv/bin/python -m memorymesh.demo     # run the demo scenario, print the report
-.venv/bin/python -m pytest -q           # 453 tests, offline
+.venv/bin/python -m pytest -q           # 758 tests, offline
 .venv/bin/python -m eval.run            # decision benchmark: precision and recall per action
+.venv/bin/python -m eval.extraction     # extraction development set
+.venv/bin/python -m eval.questions      # retrieval validation set
 .venv/bin/python -m memorymesh.agent --demo   # an agent's answers changing as memory learns
 .venv/bin/python -m memorymesh.api      # API + UI on http://127.0.0.1:8000
 ```
 
 Open http://127.0.0.1:8000 and press **Load demo scenario**. Interactive API docs are at
-`/docs`.
+`/docs`. A five-minute walkthrough is in `docs/DEMO_SCRIPT.md`.
 
 ## The demo
 
 `python -m memorymesh.demo` replays `memorymesh/demo/scenario.yaml` (16 statements, then
 11 questions) and prints each decision with its rule and reason. It exits non-zero if any
-expectation in the scenario is not met. It covers nine cases:
+expectation in the scenario is not met (33 checks). It covers nine cases:
 
 1. **Supersession**: Server A, Python 3.10 → 3.12.
 2. **Retroactive insert**: a log arriving in July says it briefly ran 3.11 in April. The
    timeline becomes 3.10, 3.11, 3.10 (resumed), 3.12.
 3. **Context coexistence**: Orders DB runs Postgres 16 in staging and 14 in production.
-4. **Unresolved contradiction**: HR says Alice's office is Berlin; the office directory
+4. **Unresolved contradiction**: HR says Alice's office is in Berlin; the office directory
    says Munich, for the same date. Both are contested.
 5. **Rejection**: "I heard Server A runs Python 2.7 now" from a rumour channel, and a
    claim dated before Server C existed.
@@ -80,24 +88,35 @@ expectation in the scenario is not met. It covers nine cases:
 
 One static page (Cytoscape.js from a CDN, no build step), served by the API at `/`.
 
+- **Two workspaces.** The page shows your data by default (badge "Your data"). **Load
+  demo scenario** runs the demo in a separate in-memory workspace (badge "Demo data (in
+  memory)") whose clock is fixed at the scenario's date, 2025-09-01. **Exit demo**
+  discards it and returns to your data. Your data and your clock are never touched by
+  the demo.
 - The graph shows entities, claims and their relations. Claim colour is its status:
   active, superseded, refined, contested, rejected, retracted, stale.
 - Click a claim for its provenance, decision history, and how the system's belief in it
   changed over time. Click an entity for everything recorded about it.
-- **Ask**: natural-language questions. After a question about one fact, a **time slider**
-  re-asks it at any date; "only what was known then" switches to what the system believed
-  on that date. **Conflicts**: resolve a contradiction by hand.
-  **Decisions**: the audit log. **Add**: ingest a new statement. **Demo**: the step-by-step
-  report.
+- **Ask**: natural-language questions, with the reason when the system abstains. After a
+  question about one fact, a **time slider** re-asks it at any date; "only what was known
+  then" switches to what the system believed on that date.
+- **Conflicts**: resolve a contradiction by hand. **Decisions**: the audit log, with a
+  **Retry** button on rows that were not understood. **Add**: ingest a statement; each
+  segment shows its outcome, and a segment that was not understood can be edited and
+  retried. **Demo**: the step-by-step report.
 
 The graph needs internet access once to load Cytoscape.js; everything else works offline.
 
 ## API
 
+Every route uses your real data unless the request sends the header
+`X-MemoryMesh-Workspace: demo`. No header always means the real workspace.
+
 | Method and path | Purpose |
 |---|---|
-| `POST /ingest` | Ingest one statement; returns the decision for each claim in it |
+| `POST /ingest` | Ingest a statement; returns one outcome per claim or segment, and whether the input was only partly understood |
 | `POST /ingest/batch` | Ingest several statements in order, as one transaction |
+| `POST /ingest/retry/{decision_id}` | Retry a segment that was not understood, as it was or with edited text |
 | `GET /query` | `q=` natural language, or `subject`, `predicate`, `context`, `as_of_valid_time`, `as_of_record_time` |
 | `GET /claims/{id}` | A claim with evidence, decisions, revisions, edges, dependencies |
 | `GET /entities`, `POST /entities` | List entities; declare one with aliases and an `exists_from` date |
@@ -108,7 +127,7 @@ The graph needs internet access once to load Cytoscape.js; everything else works
 | `GET /graph` | The memory graph as Cytoscape.js elements |
 | `GET /decisions` | The audit log, newest first |
 | `GET /rules`, `GET /predicates`, `GET /health` | The rule order, the predicate registry, runtime info |
-| `POST /demo/run`, `POST /demo/reset` | Load the demo scenario; clear everything |
+| `POST /demo/run`, `POST /demo/reset` | Load the demo scenario into the demo workspace; empty the demo workspace. They never touch real data, whatever header they get |
 
 ```bash
 curl -s -X POST localhost:8000/ingest -H 'content-type: application/json' -d '{
@@ -124,37 +143,61 @@ curl -s --get localhost:8000/query --data-urlencode 'q=What Python version did S
 ## Configuration
 
 Everything is optional; see `.env.example`. By default the system uses the rule-based
-extractor, a local hashing embedder and a SQLite file (`memorymesh.db`).
+extractor, a local hashing embedder and a SQLite file (`memorymesh.db`). `.env` files are
+not loaded automatically; set the variables in the process environment.
 
 - `MEMORYMESH_EXTRACTOR=anthropic|openai` with `MEMORYMESH_LLM_MODEL` and the matching
   API key switches claim extraction to an LLM. It falls back to the rule-based extractor
-  if a call fails.
+  if a call fails. **This path has never been run against a real API** (see below).
 - `MEMORYMESH_JUDGE=llm` lets an LLM break ties on same-period contradictions. The rules
   still make every other decision.
 - `MEMORYMESH_DB_URL` points at another database.
 - `MEMORYMESH_AUTO_RESOLVE=1` turns on the `resolve_dominant_evidence` policy: a conflict
   is settled when one side's support leads by at least 0.15. Off by default.
 
-After `POST /demo/run` (or **Load demo scenario**) the API clock is fixed at the
-scenario's date, 2025-09-01, for every client, so answers match the demo report. The
-header badge says "Simulated today". `POST /demo/reset` or a restart returns to the real
-clock. The API serialises writes with an in-process lock; run a single worker process.
+Writes are serialised per workspace with an in-process lock; run a single worker process.
 
 ## What has and has not been verified
 
-- Verified: the 453 tests and the demo (33 of 33 checks) run offline with no keys, on
-  Python 3.14.10. The UI was loaded in a browser with the demo scenario; the claim detail,
-  Ask panel and time slider were checked.
-- Measured (`eval/README.md`): with the rule-based extractor the decision benchmark scores
-  60/60 on sentence shapes it was built for and 13/26 on paraphrases. The 60/60 is a
-  coverage check written by the same author as the rules, not an independent accuracy
-  figure.
-- Not verified: the Anthropic and OpenAI code paths have unit tests with a stubbed HTTP
-  layer only. They have never been run against the real APIs. Postgres has not been run.
-  Python 3.12 and 3.13 are allowed but were not available to test.
-- The rule-based extractor understands a fixed set of sentence patterns (versions,
-  offices, teams, libraries, languages, birthplace, and "X's attribute is value"). Text
-  outside those patterns is logged as `UNPARSED` and not stored.
+Every number here comes from a command in this repository, run on 7 December 2026 at the
+commit that last changed it. `docs/FINAL_REPORT.md` has the full account.
+
+- **Tests and demo:** `pytest -q` gives 758 passed. `python -m memorymesh.demo` passes 33
+  of 33 checks. Both run offline with no keys on Python 3.14.
+- **Held-out sets: the only independent measures.** Each set has 30 items, written by
+  the project owner. Each was kept out of the repository, not read during development,
+  run once and graded by hand.
+  - **v1: 7/30 strict PASS** (`eval/heldout_results.md`). It stored 6 false claims across
+    5 items.
+  - **v2: 9/30 strict PASS** (`eval/heldout_v2_results.md`). It stored 0 false claims
+    and gave 0 wrong answers. Most of its failures are sentences it reported as not
+    understood.
+  - The two sets have different items, so 7 → 9 is not a controlled comparison. Fixes
+    made after reading a set are labelled post-hoc, and neither set was re-run.
+- **Decision benchmark** (`eval/README.md`): core 59/60, paraphrase 15/26, all 74/86.
+  The same author wrote the rules and the core labels, so core is a regression check,
+  not an accuracy estimate. The one core miss is a deliberate change of meaning
+  (`docs/adr/0007`), and the label was not edited.
+- **Extraction development set:** 76/76. These are development cases, not a measure.
+- **Retrieval:** the validation set gives 33/33, and the test set, run once, gave 33/33.
+  The same author wrote both sets and the system, so these show that the designed
+  question shapes work. They do not estimate accuracy on other people's questions.
+- **Not verified:**
+  - The Anthropic and OpenAI code paths have unit tests with a stubbed HTTP layer only.
+    They have never called a real API, and the LLM extractor has never been measured.
+  - Postgres has not been run. Python 3.12 and 3.13 are allowed but were not tested.
+- **What the rule-based extractor reads:**
+  - versions of any capitalised product;
+  - homes and offices;
+  - employers;
+  - teams and departments;
+  - preferences (with a use, and "favourite X is Y");
+  - supported libraries, spoken languages, birthplace;
+  - "X's attribute is value";
+  - negation, hedging, first person ("I", "my") and relative dates.
+
+  Other wording is reported as not understood. This is the main limit: most held-out
+  failures are wording it has no pattern for.
 
 `HANDOFF.md` lists the known limitations in full.
 
@@ -167,13 +210,18 @@ memorymesh/
   engine/      rules, conflict engine, timeline insertion, confidence, dependencies, pipeline
   graph/       networkx view rebuilt from the database
   retrieval/   query service, natural-language parser, ranking, embeddings
-  api/         FastAPI app and routes
+  api/         FastAPI app, routes and workspaces (real and demo)
   agent/       remember / recall / explain tools and a small chat loop
   ui/          the static page
   demo/        scenario.yaml and the runner
-eval/          labelled decision benchmark and its runner
-tests/         453 tests
-ARCHITECTURE.md  design, formulas and the list of design decisions
+eval/          decision, extraction and retrieval benchmarks; held-out runner and graded results
+tests/         758 tests
+docs/
+  adr/             one record per key design decision
+  DEMO_SCRIPT.md   ten scenes, under five minutes
+  FINAL_REPORT.md  what changed after the evaluation, with every number and its command
+  INTERVIEW_QA.md  ten questions a reviewer is likely to ask, with answers
+ARCHITECTURE.md  design, formulas and the numbered list of design decisions
 RESEARCH.md      prior art (Zep/Graphiti, Mem0, Letta, LangMem, Cognee, AGM, TMS)
 CLAUDE.md        guide for an AI assistant continuing this work
 HANDOFF.md       what is done, known limitations, next steps
@@ -183,10 +231,17 @@ HANDOFF.md       what is done, known limitations, next steps
 
 - Libraries: FastAPI, Pydantic, SQLAlchemy, networkx, PyYAML, uvicorn, httpx, pytest,
   Cytoscape.js.
-- AI assistance: the base version of this code, its tests and its documentation were
-  written with an AI coding agent (Claude, in Cursor) under my direction. The hardening
-  pass (predicate and entity fixes, pooled support, auto-resolution, dependency rechecks,
-  write lock), the benchmark, the agent tools and the time slider were written with
-  Claude Code under my direction. Update this section if other tools are used later.
+- AI assistance:
+  - The base version of this code, its tests and its documentation were written with an
+    AI coding agent (Claude, in Cursor) under my direction.
+  - The hardening pass (predicate and entity fixes, pooled support, auto-resolution,
+    dependency rechecks, write lock), the benchmark, the agent tools and the time slider
+    were written with Claude Code under my direction.
+  - An independent technical evaluation of that version was done with Codex and scored
+    it 70/100.
+  - The v2 fixes that followed (7–8 December 2026: demo workspace, per-segment outcomes,
+    paraphrase extraction, negation, abstention and the item 5 fixes) and these documents
+    were written with Claude Code (Claude Opus 5.5) under my direction.
+  - I wrote the held-out sets and decided every design question listed in `docs/adr/`.
 - No LLM is called at runtime in the default configuration, and none was used to produce
-  the demo output: the demo results are computed by the code in this repository.
+  the demo output or any number above: they are computed by the code in this repository.
