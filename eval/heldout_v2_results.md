@@ -118,7 +118,11 @@ run and this grading. Any later run of v2 is labelled **post-hoc, not independen
   sentence from this file is in the code or the tests.
 - Held-out v2 was **not re-run**. **9/30 stays the official v2 score**, and any later run
   of this file is post-hoc, not independent.
-- Causes 2–4 are left as known limits.
+- **Cause 4 was also fixed after this run** (Decision 50): "favourite X is Y" is now
+  `prefers` with use X. It was tested with the developer's own words (shell, colour,
+  backend framework).
+- Causes 2 and 3 (unseen wording, a leading phrase before the subject) are left as known
+  limits.
 
 Compared with v1: no false claims (v1: 5 items, 6 claims), no wrong answers (v1: 1),
 first person works (items 1, 21, 22, 25), and negation is 2/3. The misses are now

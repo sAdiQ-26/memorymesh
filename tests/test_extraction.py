@@ -133,9 +133,22 @@ def test_multi_valued_statement_yields_several_claims():
     assert {c.predicate for c in claims} == {"speaks_language"}
 
 
+@pytest.mark.parametrize("text, subject, value, use", [
+    ("My favourite shell is fish.", "user", "fish", "shell"),
+    ("Rita's favorite backend framework is Phoenix.", "Rita", "Phoenix", "backend"),
+    ("Alice's favourite colour is blue.", "Alice", "blue", "colour"),
+])
+def test_a_favourite_is_a_preference_with_a_use(text, subject, value, use):
+    claim = one(text)  # Decision 50
+    assert (claim.subject, claim.predicate, claim.object_value) == (subject, "prefers", value)
+    assert claim.context == {"use": use} and claim.extraction_confidence == 0.95
+
+
 def test_generic_attribute_pattern_and_unparsed_text():
-    claim = one("Alice's favourite colour is blue.")
-    assert (claim.predicate, claim.object_value) == ("favourite_colour", "blue")
+    # The example was "Alice's favourite colour is blue." until Decision 50 made a
+    # favourite a preference; "car colour" still takes the generic path.
+    claim = one("Alice's car colour is blue.")
+    assert (claim.predicate, claim.object_value) == ("car_colour", "blue")
     assert claim.extraction_confidence == 0.8
     assert extractor.extract("What a lovely day it is today!") == []
 

@@ -84,4 +84,6 @@ def test_retrieval_validation_set_matches_the_published_table():
         "correct": 33, "total": 33, "wrong_answers": 0, "false_abstentions": 0,
         "missed_abstentions": 0}
     # Before item 4 (no floor, constraints dropped): 25/33, 8 wrong answers.
-    assert summary(run("dev", 0.0))["correct"] == 28   # constraints kept, no floor
+    # Constraints kept, no floor: 28 at item 4; 29 since Decision 50, because "What is
+    # Server B's favourite opera?" now abstains on the preference path, without the floor.
+    assert summary(run("dev", 0.0))["correct"] == 29

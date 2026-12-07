@@ -107,7 +107,8 @@ DEFAULT_SPECS: tuple[PredicateSpec, ...] = (
         "prefers", Cardinality.SINGLE, True, 365, ValueType.STRING,
         "what a person prefers; one value per use (context 'use', e.g. use=frontend)",
         aliases=("preference", "preferred", "likes"),
-        keywords=("prefer", "prefers", "preferred", "preference", "preferences"),
+        keywords=("prefer", "prefers", "preferred", "preference", "preferences",
+                  "favourite", "favorite"),
     ),
     PredicateSpec(
         "office_location", Cardinality.SINGLE, True, 730, ValueType.STRING,

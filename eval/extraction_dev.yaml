@@ -79,8 +79,11 @@ items:
      claims: [{subject: Deepak, predicate: prefers, value: Go, context: {use: backend}}]}
   - {text: "Esha would rather use Vue for frontend work.", tag: preference,
      claims: [{subject: Esha, predicate: prefers, value: Vue, context: {use: frontend}}]}
+  # Relabelled for Decision 50 (a favourite is a preference with a use), a change of
+  # design asked for after held-out v2; before, the label was favourite_language.
   - {text: "Faisal's favourite language is Kotlin.", tag: preference,
-     claims: [{subject: Faisal, predicate: favourite_language, value: Kotlin}]}
+     claims: [{subject: Faisal, predicate: prefers, value: Kotlin,
+               context: {use: language}}]}
   - {text: "I think Gita prefers tea over coffee.", tag: preference,
      claims: [{subject: Gita, predicate: prefers, value: tea, hedged: true}]}
   - {text: "Hari loves Haskell for compilers.", tag: preference,
@@ -185,8 +188,10 @@ items:
      claims: [{subject: Kunal, predicate: works_at, value: Meesho, hedged: true}]}
   - {text: "Sam is possibly staying in Shimla.", tag: hedge,
      claims: [{subject: Sam, predicate: lives_in, value: Shimla, hedged: true}]}
+  # Relabelled for Decision 50; before, the label was favourite_city.
   - {text: "Rita's favourite city is Goa, I guess.", tag: hedge,
-     claims: [{subject: Rita, predicate: favourite_city, value: Goa, hedged: true}]}
+     claims: [{subject: Rita, predicate: prefers, value: Goa, context: {use: city},
+               hedged: true}]}
 
   # --- negation ------------------------------------------------------------------------
   - {text: "Rita is not based in Delhi anymore.", tag: negation,

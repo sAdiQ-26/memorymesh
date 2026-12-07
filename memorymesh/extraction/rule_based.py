@@ -274,6 +274,12 @@ USE_FILLER_RE = re.compile(
 
 SPEAKS_RE = re.compile(r"^(?P<subj>.+?)\s+speaks\s+(?P<langs>.+)$", re.I)
 BORN_RE = re.compile(r"^(?P<subj>.+?)\s+was\s+born\s+in\s+(?P<place>.+)$", re.I)
+# "Rita's favourite editor is Neovim": a preference for one use, not a new attribute
+# (Decision 50). "backend language" is for backend, as in "prefers Go for backend".
+FAVOURITE_RE = re.compile(
+    r"^(?P<subj>.+?)(?:'s|’s)\s+favou?rite\s+(?P<thing>[A-Za-z][A-Za-z ]{0,40}?)\s+is\s+"
+    r"(?P<val>.+)$", re.I)
+KIND_WORDS_RE = re.compile(r"(?<=\S)\s+(?:language|framework|tool|library|stack)s?$", re.I)
 GENERIC_RE = re.compile(
     r"^(?P<subj>.+?)(?:'s|’s)\s+(?P<attr>[A-Za-z][A-Za-z ]{1,40}?)\s+is\s+(?P<val>.+)$", re.I
 )
@@ -326,6 +332,11 @@ def use_context(use: str | None) -> dict[str, str]:
     use = USE_FILLER_RE.sub("", use.strip()).strip().lower()
     use = re.sub(r"^(?:the|my|our|his|her|their)\s+", "", use)
     return {"use": use} if use else {}
+
+
+def favourite_use(thing: str) -> dict[str, str]:
+    """'editor' -> {'use': 'editor'}; 'backend language' -> {'use': 'backend'}."""
+    return use_context(KIND_WORDS_RE.sub("", thing.strip()))
 
 
 def _first_person(core: str) -> tuple[str, bool]:
@@ -741,6 +752,13 @@ class RuleBasedExtractor:
         m = BORN_RE.match(core)
         if m:
             return [Match(_clean_subject(m["subj"]), "person", "born_in", m["place"].strip())]
+
+        m = FAVOURITE_RE.match(core)
+        if m:
+            value = re.sub(r"^(?:a|an|the)\s+", "", m["val"].strip(), flags=re.I)
+            if value and len(value.split()) <= 6:
+                return [Match(_clean_subject(m["subj"]), "person", "prefers", value,
+                              context=favourite_use(m["thing"]))]
 
         m = GENERIC_RE.match(core)
         if m:

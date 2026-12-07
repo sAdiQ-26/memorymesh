@@ -460,3 +460,19 @@ behaviour correct.
       read, and "has been on X since …" has no pattern. The dev cases (`version_any` in
       `eval/extraction_dev.yaml`) and `tests/test_any_product.py` use the developer's own
       products. Held-out v2 was not re-run; its official score stays 9/30.
+50. **A favourite is a preference with a use** (post-hoc after held-out v2). "Rita's
+    favourite shell is fish" and "My favourite shell is fish" store `prefers = fish` with
+    context `use = shell`, instead of a new attribute `favourite_shell`.
+    - A new attribute was unregistered and so multi-valued: a second favourite sat next
+      to the first, and it never met "prefers … for …". Now a later favourite for the
+      same use supersedes. "Rita prefers Phoenix for backend services" and "Rita's
+      favourite backend framework is Rails" share the slot (use `backend`). A trailing
+      kind word (language, framework, tool, library, stack) is dropped from the use.
+    - A general preference with no use ("Rita prefers tea") is a different scope and
+      does not interact with it.
+    - The question parser treats "favourite"/"favorite" as the `prefers` keyword and
+      reads the use from "favourite <thing>".
+    - Other "X's attribute is value" statements keep the generic path. The tests that
+      used "favourite colour" as their example of an unknown attribute now use "car
+      colour". Two extraction dev labels (`favourite_language`, `favourite_city`) were
+      changed to the new predicate as part of this design change, not to match output.

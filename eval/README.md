@@ -110,6 +110,9 @@ The runner scores the first decision of each statement.
   the change scores 3/14 on them (only the three "not a version" items). The whole dev set
   is 76/76. These are development cases, not an independent measure. Held-out v2 was not
   re-run; its official score stays 9/30.
+- **A favourite is a preference (Decision 50, post-hoc after held-out v2)** did not change
+  any number above. Two extraction dev labels were changed with it (favourite_language and
+  favourite_city became `prefers` with a use), and the dev set stays 76/76.
 
 # Retrieval benchmark (v2, item 4)
 
@@ -167,3 +170,6 @@ Measured on 7 December 2026.
 - **After the test run (post-hoc after held-out v2, Decision 49).** The question parser
   now also reads "MySQL version" and "version of MySQL" for products without a spec of
   their own. The validation set re-run is still 33/33. The test set was not re-run.
+  Decision 50 sends "favourite <thing>" questions to the preference path. Validation is
+  still 33/33. The diagnostic with no floor went from 28 to 29, because "What is Server B's
+  favourite opera?" now abstains there without needing the floor.

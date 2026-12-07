@@ -336,7 +336,7 @@ def test_profile_request_returns_the_profile(people, query):
 
 
 @pytest.mark.parametrize("question", [
-    "What is Server A's favourite opera?",   # a known subject, an attribute never stored
+    "What is Server A's blood type?",        # a known subject, an attribute never stored
     "Which database does Server A use?",
     "Who won the World Cup?",                # nothing to do with memory
     "What is the capital of France?",
@@ -351,6 +351,23 @@ def test_abstains_on_a_known_predicate_with_no_claim(canonical, query):
     response = query.ask("What Node version does Server A run?")
     assert response.abstained is True
     assert response.abstain_reason.startswith("No memory of Server A uses_node_version")
+
+
+def test_a_favourite_question_abstains_on_the_preference_path(canonical, query):
+    # Decision 50: "favourite <thing>" is a preference with use <thing>. Before, this
+    # question went to the word search and abstained below the floor.
+    response = query.ask("What is Server A's favourite opera?")
+    assert response.abstained is True and response.question_type == "context"
+    assert response.abstain_reason == "No memory of Server A prefers in scope {'use': 'opera'}."
+
+
+def test_a_favourite_question_finds_the_preference_for_that_use(ingest, query):
+    ingest("Rita prefers tea.", "hr", "2025-01-01")
+    ingest("Rita's favourite backend framework is Rails.", "hr", "2025-02-01")
+    ingest("My favourite shell is fish.", "hr", "2025-02-01")
+    assert query.ask("What is Rita's favourite backend framework?").answers[0].answer.value \
+        == "Rails"
+    assert query.ask("What is my favourite shell?").answers[0].answer.value == "fish"
 
 
 def test_search_by_words_still_finds_a_stored_value(canonical, people, query):

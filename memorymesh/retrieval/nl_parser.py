@@ -3,14 +3,16 @@
 It recognises:
 - the subject, by matching known entity names and aliases in the question; a question in
   the first person ("Where do I live?") is about the entity "user", as statements are
-- the predicate, by registry keywords (longest keyword wins)
-- a context scope ("in staging"), and for preferences a use ("prefer for backend")
+- the predicate, by registry keywords (longest keyword wins), or a product's version
+  ("MySQL version", Decision 49)
+- a context scope ("in staging"), and for preferences a use ("prefer for backend",
+  "favourite shell", Decision 50)
 - one date, as valid time ("as of March 2025") or, with a belief verb, as
   record time ("what did the system believe on May 1")
 - history questions ("history", "timeline", "over time")
 
 - the content words: what is left once question words, the subject, the date and the
-  scope are taken out ("favourite opera" in "What is Server B's favourite opera?").
+  scope are taken out ("blood type" in "What is Server B's blood type?").
   A question about a known subject with no content words asks for its profile.
 
 It does not understand arbitrary language. Anything it cannot place is left
@@ -25,7 +27,7 @@ from datetime import datetime, timedelta
 
 from memorymesh.core.predicates import REGISTRY, PredicateRegistry, version_predicate
 from memorymesh.core.timeutil import DATE_EXPR_RE, parse_date_expr
-from memorymesh.extraction.rule_based import ENVIRONMENTS, USER, use_context
+from memorymesh.extraction.rule_based import ENVIRONMENTS, USER, favourite_use, use_context
 
 HISTORY_RE = re.compile(
     r"\b(history|timeline|over\s+time|changes?|changed|evolution|evolved|all\s+versions)\b", re.I)
@@ -47,6 +49,8 @@ PRODUCT_VERSION_RES = (
 )
 FIRST_PERSON_RE = re.compile(r"\b(?:i|me|my|mine|myself)\b", re.I)
 # "What does Rita prefer for backend work?": the use a preference is for, at the end.
+# "my favourite editor": the use of a preference (Decision 50)
+FAVOURITE_Q_RE = re.compile(r"\bfavou?rite\s+(?P<thing>[A-Za-z]+(?:\s+[A-Za-z]+)?)", re.I)
 USE_RE = re.compile(r"\bfor\s+(?P<use>[A-Za-z][\w-]*(?:\s+[A-Za-z][\w-]*){0,2})\s*[?.!]*\s*$")
 # Words that say nothing about what is asked: question words, auxiliaries, and the
 # words of a profile request ("tell me about", "what do you know about", "summary of").
@@ -148,6 +152,10 @@ def parse_question(
     if use:
         parsed.context.update(use_context(use["use"]))
         removed.append(use.span())
+    favourite = FAVOURITE_Q_RE.search(question) if parsed.predicate == "prefers" else None
+    if favourite and not use:
+        thing = [w for w in favourite["thing"].split() if w.lower() not in STOP_WORDS]
+        parsed.context.update(favourite_use(" ".join(thing)))
 
     date = DATE_RE.search(question)
     if date:

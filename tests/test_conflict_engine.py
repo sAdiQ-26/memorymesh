@@ -273,10 +273,29 @@ def test_coexist_for_multi_valued_predicate(ingest, session):
 
 
 def test_unknown_predicate_never_supersedes(ingest, session):
-    ingest("Alice's favourite colour is blue.", "hr", "2025-01-01")
-    result = ingest("Alice's favourite colour is green.", "hr", "2025-06-01")
+    # "favourite colour" was the example until Decision 50 (it is now a preference and
+    # supersedes, see the next test); "car colour" is still an unknown attribute.
+    ingest("Alice's car colour is blue.", "hr", "2025-01-01")
+    result = ingest("Alice's car colour is green.", "hr", "2025-06-01")
     assert result.decision.action == "COEXIST"
     assert {c.status for c in session.scalars(select(Claim))} == {"active"}
+
+
+def test_a_favourite_is_a_preference_and_supersedes(ingest, session):
+    ingest("Alice's favourite colour is blue.", "hr", "2025-01-01")
+    result = ingest("Alice's favourite colour is green.", "hr", "2025-06-01")
+    assert (result.decision.action, result.claim.predicate) == ("SUPERSEDE", "prefers")
+    assert result.claim.context == {"use": "colour"}
+
+
+def test_a_favourite_shares_the_slot_of_prefers_for_the_same_use(ingest, session):
+    ingest("Rita prefers tea.", "hr", "2025-01-01")
+    ingest("Rita prefers Phoenix for backend services.", "hr", "2025-01-01")
+    result = ingest("Rita's favourite backend framework is Rails.", "hr", "2025-06-01")
+    assert result.decision.action == "SUPERSEDE"   # same use: backend
+    active = {(c.object_value, tuple(sorted((c.context or {}).items())))
+              for c in session.scalars(select(Claim)) if c.status == "active"}
+    assert active == {("tea", ()), ("Rails", (("use", "backend"),))}
 
 
 # --- CONTRADICT -----------------------------------------------------------------------
