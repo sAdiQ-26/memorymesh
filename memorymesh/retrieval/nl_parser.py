@@ -3,6 +3,8 @@
 It recognises:
 - the subject, by matching known entity names and aliases in the question; a question in
   the first person ("Where do I live?") is about the entity "user", as statements are
+- a name in a subject position that is not in memory ("What does Juniperbox run?",
+  "Juniperbox's office"), so the caller can abstain instead of answering for everyone
 - the predicate, by registry keywords (longest keyword wins), or a product's version
   ("MySQL version", Decision 49)
 - a context scope ("in staging"), and for preferences a use ("prefer for backend",
@@ -25,8 +27,10 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from memorymesh.core.predicates import REGISTRY, PredicateRegistry, version_predicate
-from memorymesh.core.timeutil import DATE_EXPR_RE, parse_date_expr
+from memorymesh.core.predicates import (
+    PRODUCT_ALIASES, REGISTRY, PredicateRegistry, version_predicate,
+)
+from memorymesh.core.timeutil import DATE_EXPR_RE, MONTHS, parse_date_expr
 from memorymesh.extraction.rule_based import ENVIRONMENTS, USER, favourite_use, use_context
 
 HISTORY_RE = re.compile(
@@ -48,6 +52,24 @@ PRODUCT_VERSION_RES = (
     re.compile(rf"\b{_PRODUCT_WORD}\s+versions?\b", re.I),
 )
 FIRST_PERSON_RE = re.compile(r"\b(?:i|me|my|mine|myself)\b", re.I)
+# The speaker as the subject ("Where do I live?", "my office"); "me" is left out because
+# "tell me about X" is about X.
+SPEAKER_RE = re.compile(r"\b(?:i|my|mine|myself)\b", re.I)
+# A name in a subject position (audit fix 1): after an auxiliary ("does Juniperbox run"),
+# before a possessive ("Juniperbox's office"), or after a profile or history request
+# ("tell me about Juniperbox", "history of Juniperbox"). "Anything about Delhi?" is a
+# search, not a subject. A name is capitalised words, digits allowed after the first
+# ("Server A", "Host 7").
+_NAME = r"(?P<name>[A-Z][\w.-]*(?:\s+[A-Z0-9][\w.-]*)*)"
+NAMED_SUBJECT_RES = (
+    re.compile(rf"\b(?i:does|do|did|is|was|are|were|has|have|had)\s+(?:(?i:the)\s+)?{_NAME}"),
+    re.compile(rf"{_NAME}(?:'s|’s)(?!\w)"),
+    re.compile(r"\b(?i:tell\s+me|know|everything|summary|summari[sz]e|profile|overview"
+               r"|details|info|information|history|timeline|changes)\s+(?i:about|of|for|on)"
+               rf"\s+(?:(?i:the)\s+)?{_NAME}"),
+)
+WEEKDAYS = frozenset({"monday", "tuesday", "wednesday", "thursday", "friday", "saturday",
+                      "sunday"})
 # "What does Rita prefer for backend work?": the use a preference is for, at the end.
 # "my favourite editor": the use of a preference (Decision 50)
 FAVOURITE_Q_RE = re.compile(r"\bfavou?rite\s+(?P<thing>[A-Za-z]+(?:\s+[A-Za-z]+)?)", re.I)
@@ -73,6 +95,9 @@ class ParsedQuery:
     as_of_record_time: datetime | None = None
     mode: str = "current"  # current | history
     content_words: list[str] = field(default_factory=list)
+    # A name in a subject position that matched nothing in memory, or "you" for a
+    # first-person question when memory has no "user". The caller abstains.
+    unknown_subject: str | None = None
 
 
 def _words(text: str) -> str:
@@ -91,6 +116,21 @@ def find_subject(question: str, entity_names: dict[str, list[str]]) -> str | Non
                 if best is None or len(needle) > best[0]:
                     best = (len(needle), canonical)
     return best[1] if best else None
+
+
+def find_unknown_subject(question: str, registry: PredicateRegistry = REGISTRY) -> str | None:
+    """A name in a subject position, or None. Product names, months, weekdays, scope words
+    and question words are not names ("version of Python", "Is Python 3.12 ...")."""
+    not_names = (STOP_WORDS | WEEKDAYS | frozenset(MONTHS) | frozenset(ENVIRONMENTS)
+                 | frozenset(PRODUCT_ALIASES) | frozenset(PRODUCT_ALIASES.values())
+                 | {w for spec in registry.specs() for k in spec.keywords
+                    for w in k.casefold().split()})
+    for pattern in NAMED_SUBJECT_RES:
+        for match in pattern.finditer(question):
+            name = match["name"].strip(" .")
+            if name and name.split()[0].casefold() not in not_names:
+                return name
+    return None
 
 
 def content_words(question: str, removed_spans: list[tuple[int, int]],
@@ -137,6 +177,9 @@ def parse_question(
     parsed.subject = find_subject(question, entity_names)
     if parsed.subject is None and USER in entity_names and FIRST_PERSON_RE.search(question):
         parsed.subject = USER
+    if parsed.subject is None:
+        parsed.unknown_subject = ("you" if SPEAKER_RE.search(question)
+                                  else find_unknown_subject(question, registry))
     parsed.predicate = find_predicate(question, registry)
 
     removed: list[tuple[int, int]] = []

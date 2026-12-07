@@ -488,3 +488,47 @@ def test_a_chain_of_conditions_is_checked_at_the_time_asked_about(ingest, query)
     assert march.answer.is_stale is False
     july = query.get("Server A", "supports_library", as_of_valid_time="2025-07-01")
     assert july.answer.is_stale and "itself stale" in july.answer.stale_reason
+
+
+# Audit fix 1: a named subject that is not in memory gets an abstention, not someone
+# else's answer. Only a question with no subject looks at every subject.
+@pytest.fixture()
+def quartzbox(ingest):
+    ingest("Quartzbox runs Python 3.13.", "wiki", "2025-01-01")
+    ingest("Rita lives in Delhi.", "hr", "2025-01-01")
+
+
+@pytest.mark.parametrize("question, name", [
+    ("What Python version does Juniperbox run?", "Juniperbox"),
+    ("Where does Juniperbox live?", "Juniperbox"),
+    ("What is Juniperbox's office?", "Juniperbox"),
+    ("Tell me about Juniperbox", "Juniperbox"),
+    ("Show the history of Juniperbox", "Juniperbox"),
+])
+def test_a_named_subject_that_is_not_in_memory_abstains(quartzbox, query, question, name):
+    response = query.ask(question)
+    assert response.abstained is True and not any(a.found for a in response.answers)
+    assert response.abstain_reason == f"I have no memory about {name}."
+
+
+def test_the_same_question_about_a_known_subject_is_answered(quartzbox, query):
+    [answer] = query.ask("What Python version does Quartzbox run?").answers
+    assert (answer.subject, answer.answer.value) == ("Quartzbox", "3.13")
+
+
+@pytest.mark.parametrize("question", [
+    "Which Python versions are in use?", "Is Python 3.13 in use anywhere?"])
+def test_a_question_with_no_subject_still_looks_at_every_subject(quartzbox, query, question):
+    response = query.ask(question)
+    assert [(a.subject, a.answer.value) for a in response.answers] == [("Quartzbox", "3.13")]
+
+
+def test_a_stored_value_after_about_is_searched_not_treated_as_a_subject(quartzbox, query):
+    response = query.ask("Tell me about Delhi")
+    assert response.abstained is False
+    assert [(a.subject, a.answer.value) for a in response.answers] == [("Rita", "Delhi")]
+
+
+def test_a_first_person_question_abstains_when_memory_has_no_user(quartzbox, query):
+    response = query.ask("Where do I live?")
+    assert response.abstained is True and response.abstain_reason == "I have no memory about you."

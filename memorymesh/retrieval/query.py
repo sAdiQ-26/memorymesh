@@ -28,7 +28,7 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from memorymesh.core.models import (
@@ -285,6 +285,12 @@ class QueryService:
             as_of_record_time=parsed.as_of_record_time, mode=parsed.mode))
         times = (parsed.as_of_valid_time, parsed.as_of_record_time)
         reason = None
+        if parsed.unknown_subject and not self._known_name(parsed.unknown_subject):
+            # A named subject that is not in memory is not a question about everyone
+            # (audit fix 1). Only a question with no subject searches all subjects.
+            response.abstained = True
+            response.abstain_reason = f"I have no memory about {parsed.unknown_subject}."
+            return response
         if parsed.mode == "history":
             if parsed.subject:
                 response.history = self.history(parsed.subject, parsed.predicate,
@@ -310,6 +316,16 @@ class QueryService:
             unanswered = [a.text for a in response.answers if not a.found]
             response.abstain_reason = unanswered[0] if unanswered else reason
         return response
+
+    def _known_name(self, name: str) -> bool:
+        """True if `name` is an entity, or a value some claim stores ("Delhi"), so a
+        question naming it is not about an unknown subject."""
+        if name == "you":
+            return False
+        if self.entities.find(name) is not None:
+            return True
+        return self.session.scalar(select(Claim.id).where(
+            func.lower(Claim.object_value) == name.casefold()).limit(1)) is not None
 
     def search(self, text: str, limit: int = 3) -> list[QueryAnswer]:
         """Current claims relevant to `text`; empty when nothing reaches the floor."""

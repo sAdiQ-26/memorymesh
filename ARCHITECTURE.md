@@ -540,3 +540,17 @@ behaviour correct.
       a date after the place ("moved to Mumbai in March 2027") still work.
     - A capitalised thing at the start of a sentence ("Launch moved to Pune") still
       looks like a name. This is a known limit.
+55. **A named subject that is not in memory gets an abstention** (audit fix 1, from the
+    independent V2 audit). Before, "What Python version does Juniperbox run?" answered
+    with Quartzbox's version. The parser only recognised subjects already in memory, so
+    an unknown name left the subject empty and `ask()` answered for every subject.
+    - `find_unknown_subject` looks for a capitalised name in a subject position: after
+      an auxiliary ("does Juniperbox run"), before a possessive ("Juniperbox's office"),
+      or after a profile or history request ("tell me about", "history of"). Product
+      names, months, weekdays, scope words and registry keywords are not names.
+    - If that name is neither an entity nor a stored value, `ask()` abstains with "I have
+      no memory about Juniperbox." A stored value ("Tell me about Delhi") is searched as
+      before. A first-person question ("I", "my") with no `user` entity abstains with "I
+      have no memory about you."
+    - Only a question with no subject at all ("Which Python versions are in use?") still
+      looks at every subject.
