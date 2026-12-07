@@ -596,3 +596,91 @@ def test_auto_retracted_side_can_come_back_in_any_order(order, auto_pipeline, se
     # Berlin 1-(0.1925)(0.24) = 0.954 against Munich 0.995: lead 0.04, stays contested.
     assert believed_offices(session) == [("Berlin", "contested", 0.479),
                                          ("Munich", "contested", 0.52)]
+
+
+# --- three-way conflicts (v2, item 5a) ----------------------------------------------
+
+CASCADE = "close_conflict_of_retracted_claim"
+
+
+@pytest.fixture()
+def three_way(ingest, session):
+    """Three offices for Alice on the same date: three pairwise conflicts."""
+    claims = [ingest(f"Alice's office is in {city}.", source, "2025-02-01").claim
+              for city, source in [("Mumbai", "hr"), ("Kolkata", "directory"),
+                                   ("Chennai", "wiki")]]
+    by_pair = {frozenset((c.claim_a_id, c.claim_b_id)): c
+               for c in session.scalars(select(Conflict))}
+    m, k, c = (claim.id for claim in claims)
+    return (*claims, by_pair[frozenset((m, k))], by_pair[frozenset((m, c))],
+            by_pair[frozenset((k, c))])
+
+
+def test_a_retracted_claim_leaves_its_other_conflicts(three_way, pipeline, session):
+    mumbai, kolkata, chennai, mk, mc, kc = three_way
+    log = pipeline.resolve_conflict(mk.id, "keep_b")  # Kolkata over Mumbai
+    assert mumbai.status == "retracted"
+    # Mumbai-Chennai is closed: Mumbai is out; Chennai did not win, it just stays.
+    assert (mc.status, mc.resolution) == ("resolved", "keep_b")
+    assert f"claim #{mumbai.id} was retracted" in mc.note
+    assert kc.status == "open"
+    assert (kolkata.status, chennai.status) == ("contested", "contested")
+    assert f"also closed conflict(s) #{mc.id}" in log.reason
+    [cascade] = session.scalars(select(DecisionLog).where(DecisionLog.rule == CASCADE)).all()
+    assert cascade.action == "RESOLVE"
+    assert cascade.affected_claim_ids == [mumbai.id, chennai.id]
+    # Chennai's change is recorded against the cascade decision (record-time queries).
+    assert session.scalars(select(ClaimRevision).where(
+        ClaimRevision.claim_id == chennai.id,
+        ClaimRevision.decision_id == cascade.id)).one().status == "contested"
+
+
+def test_a_three_way_conflict_ends_with_one_believed_value(three_way, pipeline, session):
+    mumbai, kolkata, chennai, mk, mc, kc = three_way
+    pipeline.resolve_conflict(mk.id, "keep_b")
+    pipeline.resolve_conflict(kc.id, "keep_a")
+    assert [(v, s) for v, s, _ in believed_offices(session)] == [("Kolkata", "active")]
+    assert session.scalars(select(Conflict).where(Conflict.status == "open")).all() == []
+
+
+def test_keep_a_closes_the_loser_conflicts_too(three_way, pipeline):
+    mumbai, kolkata, chennai, mk, mc, kc = three_way
+    pipeline.resolve_conflict(mk.id, "keep_a")  # Mumbai over Kolkata
+    assert (kc.status, kc.resolution) == ("resolved", "keep_b")  # Chennai's side kept
+    assert mc.status == "open"
+    assert (mumbai.status, chennai.status) == ("contested", "contested")
+
+
+def test_keep_both_closes_no_other_conflict(three_way, pipeline):
+    mumbai, kolkata, chennai, mk, mc, kc = three_way
+    pipeline.resolve_conflict(mk.id, "keep_both")
+    assert (mc.status, kc.status) == ("open", "open")
+
+
+def test_a_retracted_claim_can_never_be_kept(three_way, pipeline, session):
+    """Before v2 a conflict could stay open after one of its claims was retracted, and
+    resolving it in that claim's favour made it active again next to the winner."""
+    mumbai, kolkata, chennai, mk, mc, kc = three_way
+    pipeline.resolve_conflict(mk.id, "keep_b")
+    mc.status, mc.resolution, mc.resolved_at = "open", None, None  # as such a database has it
+    session.flush()
+    for resolution in ("keep_a", "keep_both"):
+        with pytest.raises(ValueError, match="already retracted"):
+            pipeline.resolve_conflict(mc.id, resolution)
+    assert mumbai.status == "retracted"
+    pipeline.resolve_conflict(mc.id, "keep_b")  # keeping the other side is allowed
+    assert chennai.status == "contested"        # still in conflict with Kolkata
+
+
+PARIS = "Alice's office is in Paris"
+
+
+@pytest.mark.parametrize("order", list(permutations(range(5))))
+def test_auto_resolution_of_three_values_does_not_depend_on_order(order, auto_pipeline,
+                                                                   session):
+    statements = [(BERLIN, SOURCES["hr"]), (PARIS, SOURCES["monitor"])] + MUNICH_X3
+    for step, index in enumerate(order):
+        text, source = statements[index]
+        say(auto_pipeline, text, source, recorded=f"2025-07-{step + 1:02d}")
+    assert [(v, s) for v, s, _ in believed_offices(session)] == [("Munich", "active")]
+    assert session.scalars(select(Conflict).where(Conflict.status == "open")).all() == []

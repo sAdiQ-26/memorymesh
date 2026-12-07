@@ -53,6 +53,8 @@ from memorymesh.extraction.rule_based import RuleBasedExtractor
 
 RESOLUTIONS = ("keep_a", "keep_b", "keep_both")
 AUTO_RESOLUTION_RULE = "resolve_dominant_evidence"
+# A conflict closed because a resolution elsewhere retracted one of its two claims.
+CASCADE_RULE = "close_conflict_of_retracted_claim"
 
 
 @dataclass
@@ -376,6 +378,8 @@ class IngestionPipeline:
         conflicts = self.session.scalars(select(Conflict).where(
             Conflict.status == ConflictStatus.OPEN.value).order_by(Conflict.id)).all()
         for conflict in conflicts:
+            if conflict.status != ConflictStatus.OPEN.value:
+                continue  # closed by an earlier resolution in this loop (a cascade)
             a = self.session.get(Claim, conflict.claim_a_id)
             b = self.session.get(Claim, conflict.claim_b_id)
             if (a.subject_entity_id, a.predicate) != (subject_id, predicate):
@@ -678,6 +682,10 @@ class IngestionPipeline:
                 the timeline; the existing one is retracted.
         keep_both: both are believed (they turned out to be compatible).
         The losing claim is kept as a retracted record, never deleted.
+
+        A retracted claim is out of every other conflict too: its other open conflicts
+        are closed in favour of their other claim, each with its own decision log
+        (CASCADE_RULE). A claim that is already retracted can never be kept.
         """
         if resolution not in RESOLUTIONS:
             raise ValueError(f"resolution must be one of {RESOLUTIONS}")
@@ -690,6 +698,11 @@ class IngestionPipeline:
         now = at or self.clock.now()
         a = self.session.get(Claim, conflict.claim_a_id)
         b = self.session.get(Claim, conflict.claim_b_id)
+        kept = {"keep_a": [a], "keep_b": [b], "keep_both": [a, b]}[resolution]
+        for claim in kept:
+            if claim.status == ClaimStatus.RETRACTED.value:
+                raise ValueError(f"claim #{claim.id} ('{claim.object_value}') was already "
+                                 "retracted by another resolution and cannot be kept")
         before = {str(a.id): a.confidence, str(b.id): b.confidence}
         conflict.status = ConflictStatus.RESOLVED.value
         conflict.resolution, conflict.note, conflict.resolved_at = resolution, note, now
@@ -735,9 +748,21 @@ class IngestionPipeline:
             add_edge(self.session, EdgeType.COEXISTS_WITH, "claim", b.id, "claim", a.id, log, now)
             outcome = f"kept both claims #{a.id} and #{b.id}"
 
+        loser = {"keep_a": b, "keep_b": a}.get(resolution)
+        cascade = self._close_conflicts_of(loser, conflict, now) if loser else []
+
         how = f"automatically ({explanation})" if explanation else "by hand"
+        closed = ", ".join(f"#{c.id}" for c, _, _ in cascade)
         log.reason = f"conflict #{conflict.id} resolved {how}: {outcome}" + (
-            f" ({note})" if note else "")
+            f" ({note})" if note else "") + (
+            f"; also closed conflict(s) {closed}, which involved the retracted claim"
+            if cascade else "")
+        # A claim left by a cascade is recorded against the decision that closed its
+        # conflict; the claims of the resolved conflict against the resolution itself.
+        for _, other, cascade_log in cascade:
+            conf.recompute(self.session, other)
+            snapshot(self.session, other, cascade_log, now)
+            cascade_log.confidence_after = {str(other.id): other.confidence}
         touched = {a.id: a, b.id: b}
         for member in (a, b):
             for opponent in conf.open_opponents(self.session, member):
@@ -750,3 +775,44 @@ class IngestionPipeline:
         if commit:
             self.session.commit()
         return log
+
+    def _close_conflicts_of(self, loser: Claim, resolved: Conflict,
+                            now: datetime) -> list[tuple[Conflict, Claim, DecisionLog]]:
+        """Close the other open conflicts of a claim that `resolved` just retracted.
+
+        Each is resolved in favour of its other claim, which stays contested only if it
+        still has open conflicts of its own. No timeline change: the other claim did not
+        win against anyone, it just no longer competes with the retracted one.
+        """
+        closed = []
+        for other_conflict in self.session.scalars(select(Conflict).where(
+                Conflict.status == ConflictStatus.OPEN.value,
+                or_(Conflict.claim_a_id == loser.id, Conflict.claim_b_id == loser.id),
+        ).order_by(Conflict.id)).all():
+            other_is_a = other_conflict.claim_b_id == loser.id
+            other = self.session.get(
+                Claim, other_conflict.claim_a_id if other_is_a else other_conflict.claim_b_id)
+            other_conflict.status = ConflictStatus.RESOLVED.value
+            other_conflict.resolution = "keep_a" if other_is_a else "keep_b"
+            other_conflict.resolved_at = now
+            other_conflict.note = (f"closed: claim #{loser.id} was retracted when conflict "
+                                   f"#{resolved.id} was resolved")
+            self.session.flush()
+            prior = (other_conflict.prior_status_a if other_is_a
+                     else ClaimStatus.ACTIVE.value)
+            other.status = (ClaimStatus.CONTESTED.value
+                            if conf.open_opponents(self.session, other) else prior)
+            log = DecisionLog(
+                action=Action.RESOLVE.value, rule=CASCADE_RULE,
+                reason=(f"conflict #{other_conflict.id} closed: claim #{loser.id} "
+                        f"('{loser.object_value}') was retracted when conflict "
+                        f"#{resolved.id} was resolved, so it no longer competes with claim "
+                        f"#{other.id} ('{other.object_value}'), which is now {other.status}"),
+                affected_claim_ids=[loser.id, other.id],
+                confidence_before={str(other.id): other.confidence}, confidence_after={},
+                recorded_at=now,
+            )
+            self.session.add(log)
+            self.session.flush()
+            closed.append((other_conflict, other, log))
+        return closed

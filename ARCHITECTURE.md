@@ -425,3 +425,12 @@ behaviour correct.
     best validation accuracy) was fixed before the sweep. See `eval/README.md`.
 47. **"Low confidence" in `uncertainty` reuses `ESTABLISHED_CONFIDENCE` (0.70)** from the
     rule engine instead of a new threshold.
+48. **A retracted claim leaves every conflict** (v2, item 5a). When a resolution retracts
+    a claim, its other open conflicts are closed at once in favour of their other claim
+    (`close_conflict_of_retracted_claim`, one decision log and claim revision each). That
+    claim stays contested only if it has other open conflicts, and its timeline is not
+    changed: it did not win against anyone. Before this, in a three-way conflict the
+    conflict with the retracted claim stayed open, and resolving it in that claim's
+    favour made it active next to the winner (two believed values in a one-value slot).
+    `resolve_conflict` now also refuses to keep a claim that is already retracted, which
+    covers databases written before the change.
