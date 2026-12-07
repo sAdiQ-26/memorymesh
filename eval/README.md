@@ -113,6 +113,11 @@ The runner scores the first decision of each statement.
 - **A favourite is a preference (Decision 50, post-hoc after held-out v2)** did not change
   any number above. Two extraction dev labels were changed with it (favourite_language and
   favourite_city became `prefers` with a use), and the dev set stays 76/76.
+- **A home or office must be a place (Decision 54, fixed post-hoc after held-out v2; not
+  one of its items)** did not change any number above (re-run: core 59/60, paraphrase
+  15/26, all 74/86; extraction dev 76/76; retrieval validation 33/33). The plan words it
+  adds to `NOT_PRODUCTS` also stop two wrong writes that Decision 49 had introduced
+  ("moved to Q3" as `uses_q_version`, "moved to Release 5" as `uses_release_version`).
 
 # Retrieval benchmark (v2, item 4)
 
