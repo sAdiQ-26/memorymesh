@@ -733,3 +733,42 @@ def test_a_plain_name_does_not_inherit_an_earlier_message_time(pipeline):
     [moved] = pipeline.ingest("Rita moved to Bengaluru.", "hr feed", recorded_at="2025-02-01")
     assert moved.decision.action == "SUPERSEDE"
     assert moved.claim.valid_from == datetime(2025, 2, 1)  # the record time, not 2024
+
+
+# --- audit fix 4: copied evidence keeps every field ----------------------------------------
+
+EVIDENCE_FIELDS = ("source_id", "raw_text", "extraction_confidence", "event_time",
+                   "recorded_at", "extraction_method", "hedged", "span_start", "span_end",
+                   "source_ref")
+
+
+def evidence_fields(claim):
+    return sorted(tuple(getattr(e, f) for f in EVIDENCE_FIELDS) for e in claim.evidence)
+
+
+def test_a_resumed_continuation_keeps_the_ref_and_method_of_its_evidence(pipeline, session):
+    pipeline.ingest("Server A uses Python 3.10.", SourceInput("deploy", "log", ref="release/7"),
+                    event_time="2025-01-15", recorded_at="2025-01-15")
+    original = session.scalars(select(Claim)).one()
+    before = evidence_fields(original)
+    assert [(e.source_ref, e.extraction_method) for e in original.evidence] == [
+        ("release/7", "rule")]
+    pipeline.ingest("Server A briefly ran Python 3.11 in April 2025.",
+                    SourceInput("deploy", "log", ref="release/9"), recorded_at="2025-07-01")
+    [continuation] = session.scalars(select(Claim).where(
+        Claim.object_value == "3.10", Claim.id != original.id)).all()
+    assert str(continuation.valid_from) == "2025-05-01 00:00:00"
+    assert evidence_fields(continuation) == before
+
+
+def test_pooled_support_copies_keep_the_ref_method_and_hedged_flag(pipeline, session):
+    say(pipeline, BERLIN, SOURCES["hr"])
+    # Hedged hearsay is 0.2 x 0.6 = 0.12 each; five pool to 1 - 0.88^5 = 0.47.
+    rumors = [SourceInput(f"rumor {i}", "hearsay", 0.2, ref=f"chat/{i}") for i in range(1, 6)]
+    results = [say(pipeline, "I heard " + MUNICH, rumor) for rumor in rumors]
+    assert [r.decision.action for r in results] == ["REJECT"] * 4 + ["CONTRADICT"]
+    reopened = results[-1].claim
+    copied = [row for r in results[:-1] for row in evidence_fields(r.claim)]
+    assert set(copied) <= set(evidence_fields(reopened))
+    assert {(e.source_ref, e.extraction_method, e.hedged) for e in reopened.evidence} == {
+        (f"chat/{i}", "rule", True) for i in range(1, 6)}

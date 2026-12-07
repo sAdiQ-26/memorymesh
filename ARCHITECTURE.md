@@ -575,3 +575,10 @@ behaviour correct.
       understood yet. The first record time stays in the envelope and is named in the
       retry's reason: "(first recorded 2026-05-01)".
     - A row logged before this change has no envelope and keeps the old defaults.
+58. **Copied evidence keeps every field** (audit fix 4). A resumed continuation (the
+    3.10 after a bounded 3.11 insert) and a claim created from pooled support both copy
+    evidence. Both paths copied only source, quote, confidence and times, so the resumed
+    3.10 lost its ref "release/7" and its extraction method, and a copy of hedged hearsay
+    lost its hedged flag (which decides whether a claim counts as hedged). One helper,
+    `copy_evidence` in `pipeline.py`, now copies every column except `id` and
+    `claim_id`, so a column added later is carried too.

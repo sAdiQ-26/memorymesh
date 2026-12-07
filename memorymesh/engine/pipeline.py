@@ -24,6 +24,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
 
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
@@ -69,6 +70,15 @@ class SourceInput:
 
 def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value else None
+
+
+def copy_evidence(evidence: ClaimEvidence, claim_id: int) -> ClaimEvidence:
+    """The same piece of evidence for another claim, with every field: source, quote,
+    times, message ref, extraction method, hedged flag and span (audit fix 4). Used for a
+    resumed continuation and for pooled support, so neither loses provenance."""
+    fields = [a.key for a in sa_inspect(ClaimEvidence).column_attrs
+              if a.key not in ("id", "claim_id")]
+    return ClaimEvidence(claim_id=claim_id, **{f: getattr(evidence, f) for f in fields})
 
 
 UNPARSED_RULE = "no_claim_extracted"
@@ -403,11 +413,7 @@ class IngestionPipeline:
         for pooled_id in pooled_ids:
             pooled = self.session.get(Claim, pooled_id)
             for evidence in pooled.evidence:
-                self.session.add(ClaimEvidence(
-                    claim_id=claim.id, source_id=evidence.source_id, raw_text=evidence.raw_text,
-                    extraction_confidence=evidence.extraction_confidence,
-                    event_time=evidence.event_time, recorded_at=evidence.recorded_at,
-                ))
+                self.session.add(copy_evidence(evidence, claim.id))
                 add_edge(self.session, EdgeType.SUPPORTS, "source", evidence.source_id,
                          "claim", claim.id, log, recorded)
             add_edge(self.session, EdgeType.DERIVED_FROM, "claim", claim.id, "claim", pooled_id,
@@ -705,12 +711,7 @@ class IngestionPipeline:
         self.session.add(continuation)
         self.session.flush()
         for evidence in original.evidence:
-            self.session.add(ClaimEvidence(
-                claim_id=continuation.id, source_id=evidence.source_id,
-                raw_text=evidence.raw_text,
-                extraction_confidence=evidence.extraction_confidence,
-                event_time=evidence.event_time, recorded_at=evidence.recorded_at,
-            ))
+            self.session.add(copy_evidence(evidence, continuation.id))
             add_edge(self.session, EdgeType.SUPPORTS, "source", evidence.source_id,
                      "claim", continuation.id, log, recorded)
         for dependency in self.dependencies.dependencies_of(original.id):
