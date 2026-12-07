@@ -1,8 +1,8 @@
 # MemoryMesh: final report on the v2 fixes
 
 SpectoV National Hackathon '26, AI track, SNH-AI-03 (conflict-aware long-term AI memory).
-Written on 7 December 2026 for the submission on 8 December 2026. Branch `memorymesh-v2`,
-last engine commit `9c59647`.
+Written on 7 December 2026 for the submission on 8 December 2026, on branch `main`. The v2
+sprint ended at `9c59647`; the audit V2 fixes (next section) end at `c1f97e8`.
 
 ## Summary
 
@@ -24,6 +24,89 @@ last engine commit `9c59647`.
   guessing.
 - The LLM extractor exists behind an interface but has never been run against a real
   API, so it has no measured number.
+- **A second independent audit** scored the v2 code (`f1f0ad1`) at **75/100**. Seven of
+  its findings were then fixed (next section); those fixes have no independent score.
+
+## Audit V2 fixes
+
+The second audit ("MemoryMesh V2 evaluation", 7 December 2026) scored `f1f0ad1`:
+
+| Criterion | V1 (`9a398f0`) | V2 (`f1f0ad1`) |
+|---|---:|---:|
+| Technical implementation | 19 / 25 | 21 / 25 |
+| Innovation | 14 / 20 | 14 / 20 |
+| Problem solving | 15 / 20 | 17 / 20 |
+| User experience | 11 / 15 | 12 / 15 |
+| Scalability | 5 / 10 | 4 / 10 |
+| Presentation | 6 / 10 | 7 / 10 |
+| **Total** | **70** | **75** |
+
+Its most serious finding was a confident answer about the wrong subject. The seven fixes
+below come from its findings, not from held-out data. Each defect was reproduced first,
+then fixed in one commit labelled "Audit fix", with tests. No held-out set was run, and
+the retrieval test split was not re-run.
+
+| # | Defect, as the audit observed it | Fix | Commit | Tests |
+|---|---|---|---|---:|
+| 1 | With only Quartzbox in memory, "What Python version does Juniperbox run?" answered Quartzbox's 3.13 | A named subject that is not in memory gets "I have no memory about Juniperbox." Only a question with no subject searches every subject (Decision 55) | `5b5aee7` | 758 → 768 |
+| 2 | "Show the history of Quartzbox in 2024" listed a version from 2026 | A history question with a date lists only claims valid then (Decision 56) | `9a1d59b` | → 773 |
+| 3 | Retrying a failed segment (staging scope, ref `doc7`, January 2024) stored a general claim with no ref, starting on the retry date | The failed segment's envelope is saved and restored on retry: scope, event time and end, message time and ref, conditions. The caller can override scope and record time (Decision 57) | `2d74492` | → 779 |
+| 4 | On a resumed timeline, the copied evidence lost its ref (`release/7`) and extraction method; the pooled copy too | One helper, `copy_evidence`, copies every evidence column (Decision 58) | `bc29c35` | → 781 |
+| 5 | "Rita is based in Delhi" stored a home, but "Where is Rita based?" found nothing | For a person, a "based" question reads `lives_in`; "office" keeps `office_location` (ADR 0007, Decision 59) | `dc7b657` | → 786 |
+| 6 | A search took 108.63 ms at 250 claims (V1: 17.15 ms) | Word vectors cached per embedder; at most 50 claims scored, picked by a trigram shortlist with a ranking tie-break; each word pair compared once per search. The 0.65 floor is unchanged (Decision 60) | `6fcf38d` | → 796 |
+| 7 | Out-of-order replay: Vega 3.10 and 3.12 both "active" on 1 April | A record-time query uses the last revision written, not the latest supplied record time (Decision 61) | `c1f97e8` | → 800 |
+
+**Numbers after the fixes** (7 December 2026, at `c1f97e8`):
+
+| Measure | Command | Before (`f1f0ad1`) | After (`c1f97e8`) |
+|---|---|---:|---:|
+| Tests | `.venv/bin/python -m pytest -q` | 758 passed | 800 passed |
+| Demo checks | `.venv/bin/python -m memorymesh.demo` | 33 / 33 | 33 / 33 |
+| Decision benchmark | `.venv/bin/python -m eval.run` | core 59/60, paraphrase 15/26 | unchanged |
+| Extraction development set | `.venv/bin/python -m eval.extraction` | 76 / 76 | 76 / 76 |
+| Retrieval, validation | `.venv/bin/python -m eval.questions` | 33 / 33 | 33 / 33 |
+
+**Search latency** (`.venv/bin/python -m eval.latency`, the audit's method: one TestClient,
+in-memory SQLite, one version claim per entity, a fresh database per size, median of 7
+requests after 1 warm-up, same machine; "Before" measured at `dc7b657`, just before fix 6):
+
+| Route | 25 claims | 100 claims | 250 claims |
+|---|---:|---:|---:|
+| Search "lavender sunset", before | 11.40 ms | 42.76 ms | 106.66 ms |
+| Search "lavender sunset", after | 3.30 ms | 6.16 ms | 9.01 ms |
+| Named lookup, after | 1.54 ms | 1.70 ms | 2.21 ms |
+| Whole graph, after (not changed) | 1.81 ms | 3.68 ms | 7.72 ms |
+
+The search abstains in every row, as it should. For comparison, the audit measured 12.31 /
+43.87 / 108.63 ms on its own machine. On a scratch memory of 276 claims, 112 searches gave
+the same answers with the 50-claim cap as without it. Without the tie-break, 5 of them
+changed.
+
+**Where a fix differs from the request, and other trade-offs:**
+- **Fix 3 does not restore the original record time.** An existing test pins that a
+  retried claim is recorded when the system actually learned it, so record-time queries
+  stay truthful. The original record time is kept in the envelope and in the decision's
+  reason, and the caller can pass `recorded_at` to override.
+- **Fix 1:** a first-person question with no `user` in memory abstains ("I have no memory
+  about you."). A stored value also counts as known, so "Anything about Delhi?" still
+  searches.
+- **Fix 5:** "Where is Kim based?" for a person with only an office abstains. There is no
+  fallback to the other slot.
+- **Fix 6:** the shortlist is lexical. With real embeddings, a claim related only in
+  meaning could be left out when there are more than 50 candidates.
+- **Fix 7:** revisions are cumulative snapshots, so a backdated write's revision can carry
+  a window end learned after the cutoff. Imports in record order avoid it.
+- **Mutation checks:** each new piece was switched off in turn and the full suite run.
+  Every piece that changes behaviour made at least one test fail. The word-pair memo and
+  the shared default embedder only change speed, so only the latency numbers cover them.
+
+**Two audit findings were not in scope and are not fixed** (both re-checked at
+`c1f97e8`):
+- A question with a past valid time and a later record cutoff shows a staleness warning
+  from after the valid time. Example: the library in March, known in July, is "stale
+  because the current value is 3.12".
+- The LLM adapter treats any non-empty model reply as covering the whole text. A reply
+  that misses a fact is reported as a complete extraction.
 
 ## 1. Starting point
 
@@ -64,7 +147,7 @@ Each defect was reproduced with a probe on an in-memory database before it was f
 | A corroboration dropped the conditions it stated | Conditions kept on the corroborated claim | `e106d12` | Fixed |
 | A past-date question showed today's staleness | Re-checked at the date asked about, read-only (ADR 0013) | `cea4101` | Fixed |
 | A reused source gave every message the first message's time | Each message keeps its own time and reference | `f82d79d` | Fixed |
-| Out-of-order import | Not reproduced in four variants | — | Known limit (related effect below) |
+| Out-of-order import | Not reproduced in four variants at the time; the V2 audit reproduced it (Vega case) | `c1f97e8` | Fixed by audit fix 7, with a documented limit |
 
 Fixes made after reading a held-out set are labelled **post-hoc**. Neither set was re-run
 for an official number.
@@ -87,7 +170,7 @@ for an official number.
 
 Each line comes from a command run on 7 December 2026.
 
-| Measure | Command | Before (`9a398f0`) | Now (`9c59647`) |
+| Measure | Command | Before (`9a398f0`) | End of sprint (`9c59647`) |
 |---|---|---:|---:|
 | Tests | `.venv/bin/python -m pytest -q` | 453 passed | 758 passed |
 | Demo checks | `.venv/bin/python -m memorymesh.demo` | 33 / 33 | 33 / 33 |
@@ -145,18 +228,20 @@ Causes of the v2 failures, most items first (`eval/heldout_v2_results.md`):
 ## 4. Provisional self-assessment
 
 This is **not a measurement**. It was written by the developer and the AI assistant who
-made the changes, so it may lean high. The official score is still the evaluation's
-70/100 for `9a398f0`. The current code has not been scored independently.
+made the changes, before the second audit, so it may lean high. The official score for
+the submitted `9a398f0` is still 70/100. The second audit then scored `f1f0ad1` at 75/100
+(last column). The totals agree; two criteria differ by one point. The audit fixes after
+`f1f0ad1` have not been scored independently.
 
-| Criterion | Evaluated | Provisional | Reason |
-|---|---:|---:|---|
-| Technical implementation | 19 / 25 | 21 / 25 | Every reported engine and API defect was reproduced and fixed with tests (453 → 758). The extractor is still pattern-based, and the LLM path has never run |
-| Innovation | 14 / 20 | 14 / 20 | The sprint fixed correctness. "Never" handling, hedges as disputes and past-date staleness are refinements, not new ideas |
-| Problem solving | 15 / 20 | 16 / 20 | Silent loss, wrong negations and false answers are fixed, and v2 wrote nothing false. But the main finding, ordinary language reaching the slot, is only partly fixed (9/30) |
-| User experience | 11 / 15 | 12 / 15 | Safe demo with a workspace badge and Exit demo, an outcome per sentence with retry, abstention reasons. The JavaScript has no automated tests |
-| Scalability | 5 / 10 | 5 / 10 | Nothing was done for scale. The locks are per workspace and in one process. The scans listed in HANDOFF remain |
-| Presentation | 6 / 10 | 7 / 10 | Docs match the code, with ADRs, a demo script and every number tied to a command. The headline independent numbers are low |
-| **Total** | **70** | **about 75** (range 72–78) | |
+| Criterion | Evaluated | Provisional | Reason | V2 audit |
+|---|---:|---:|---|---:|
+| Technical implementation | 19 / 25 | 21 / 25 | Every reported engine and API defect was reproduced and fixed with tests (453 → 758). The extractor is still pattern-based, and the LLM path has never run | 21 / 25 |
+| Innovation | 14 / 20 | 14 / 20 | The sprint fixed correctness. "Never" handling, hedges as disputes and past-date staleness are refinements, not new ideas | 14 / 20 |
+| Problem solving | 15 / 20 | 16 / 20 | Silent loss, wrong negations and false answers are fixed, and v2 wrote nothing false. But the main finding, ordinary language reaching the slot, is only partly fixed (9/30) | 17 / 20 |
+| User experience | 11 / 15 | 12 / 15 | Safe demo with a workspace badge and Exit demo, an outcome per sentence with retry, abstention reasons. The JavaScript has no automated tests | 12 / 15 |
+| Scalability | 5 / 10 | 5 / 10 | Nothing was done for scale. The locks are per workspace and in one process. The scans listed in HANDOFF remain | 4 / 10 |
+| Presentation | 6 / 10 | 7 / 10 | Docs match the code, with ADRs, a demo script and every number tied to a command. The headline independent numbers are low | 7 / 10 |
+| **Total** | **70** | **about 75** (range 72–78) | | **75** |
 
 ## 5. Known limitations (the ones that matter most)
 
@@ -166,16 +251,21 @@ made the changes, so it may lean high. The official score is still the evaluatio
    address it has never been run or measured.
 2. **A negation that arrives before its fact** has nothing to close, so the later fact is
    believed. Order independence holds for positive claims only.
-3. **Ingesting with an earlier record time than the last ingest can clear stale flags**,
-   because dependencies are re-checked at that earlier time.
+3. **Backdated imports** (a record time earlier than the last ingest) can clear stale
+   flags, because dependencies are re-checked at that earlier time. A backdated write's
+   revision can also carry a window end learned after the cutoff (Decision 61). Imports
+   should be in record order.
 4. **Thresholds are hand-picked**, including the relevance floor. The floor was tuned on
    33 validation questions, only 8 of which use the search path.
 5. **First person has no speaker**: every "I" from every source is the same `user`.
 6. **Place check trade-off**: "Asha moved to Sector 62" and "The office moved to
    Building 7" are not understood.
-7. **No scale work**: SQLite, one process, full scans.
+7. **Little scale work**: SQLite, one process, full scans for the graph, claim detail
+   and decision log. Only the search cost was bounded (audit fix 6).
 8. **Not verified**: the LLM paths against real APIs, Postgres, Python 3.12/3.13, a clean
    install on another machine, the JavaScript.
+9. **Two V2 audit findings are open**: a staleness warning can cross time axes, and the
+   LLM adapter can report a partial extraction as complete ("Audit V2 fixes").
 
 ## 6. How the work was done
 
@@ -185,7 +275,8 @@ made the changes, so it may lean high. The official score is still the evaluatio
   - no test deleted, weakened or skipped;
   - no new dependency;
   - no paid API call;
-  - nothing pushed, `main` untouched.
+  - nothing pushed or merged until the owner asked. `memorymesh-v2` was then
+    fast-forwarded into `main` and pushed on the owner's instruction.
 - **Tests whose expectation changed**, each replaced with a documented correct
   expectation:
   - "Alice is based in Munich" (office) became an explicit office sentence, after D5
@@ -197,9 +288,11 @@ made the changes, so it may lean high. The official score is still the evaluatio
   - "favourite colour" was the example of an unknown attribute. It is now "car colour",
     because a favourite became a preference (Decision 50).
   - The pinned benchmark numbers in `tests/test_eval.py` follow the re-run results above.
-- **Mutation checks**: for item 5 and the post-hoc fixes, each new piece was switched off
-  in turn and the full suite run. Every piece made at least one test fail. One piece that
-  no test covered (the office-owner check) got a test before its commit.
+- **Mutation checks**: for item 5, the post-hoc fixes and the audit fixes, each new piece
+  was switched off in turn and the full suite run. Every piece that changes behaviour
+  made at least one test fail (two speed-only pieces of audit fix 6 are covered by the
+  latency numbers instead). One piece that no test covered (the office-owner check) got
+  a test before its commit.
 - **One recorded mistake**: the message of commit `9c59647` says "757 -> 758" tests. The
   right figure is 737 → 758. It was not amended, so history is not rewritten.
 
@@ -211,6 +304,7 @@ made the changes, so it may lean high. The official score is still the evaluatio
 .venv/bin/python -m eval.run
 .venv/bin/python -m eval.extraction
 .venv/bin/python -m eval.questions
+.venv/bin/python -m eval.latency
 ```
 
 The held-out item files are not in the repository. Their graded results are committed in
@@ -221,7 +315,8 @@ The held-out item files are not in the repository. Their graded results are comm
 
 The v2 fixes and these documents were written with Claude Code (Claude Opus 5.5) under
 the project owner's direction. The owner:
-- approved each design decision (D1–D7, Decision 43, the post-hoc fixes);
+- approved each design decision (D1–D7, Decision 43, the post-hoc fixes, the seven
+  audit fixes);
 - wrote both held-out sets;
 - set the rules above.
 

@@ -54,10 +54,11 @@ python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 
 .venv/bin/python -m memorymesh.demo     # run the demo scenario, print the report
-.venv/bin/python -m pytest -q           # 758 tests, offline
+.venv/bin/python -m pytest -q           # 800 tests, offline
 .venv/bin/python -m eval.run            # decision benchmark: precision and recall per action
 .venv/bin/python -m eval.extraction     # extraction development set
 .venv/bin/python -m eval.questions      # retrieval validation set
+.venv/bin/python -m eval.latency        # request latency at 25/100/250 claims
 .venv/bin/python -m memorymesh.agent --demo   # an agent's answers changing as memory learns
 .venv/bin/python -m memorymesh.api      # API + UI on http://127.0.0.1:8000
 ```
@@ -162,8 +163,14 @@ Writes are serialised per workspace with an in-process lock; run a single worker
 Every number here comes from a command in this repository, run on 7 December 2026 at the
 commit that last changed it. `docs/FINAL_REPORT.md` has the full account.
 
-- **Tests and demo:** `pytest -q` gives 758 passed. `python -m memorymesh.demo` passes 33
+- **Tests and demo:** `pytest -q` gives 800 passed. `python -m memorymesh.demo` passes 33
   of 33 checks. Both run offline with no keys on Python 3.14.
+- **Independent audits:** the submitted version (`9a398f0`) scored 70/100. A second audit
+  scored the v2 code (`f1f0ad1`) at 75/100. Seven of its findings were fixed afterwards
+  (below). Those fixes have no independent score.
+- **Search latency** (`python -m eval.latency`, median of 7 requests on one machine): a
+  search over 25 / 100 / 250 claims takes 3.3 / 6.2 / 9.0 ms, down from 11.4 / 42.8 /
+  106.7 ms. This is a diagnostic of growth on in-memory SQLite, not a capacity test.
 - **Held-out sets: the only independent measures.** Each set has 30 items, written by
   the project owner. Each was kept out of the repository, not read during development,
   run once and graded by hand.
@@ -201,6 +208,38 @@ commit that last changed it. `docs/FINAL_REPORT.md` has the full account.
 
 `HANDOFF.md` lists the known limitations in full.
 
+## Audit V2 fixes
+
+The second independent audit scored `f1f0ad1` at 75/100: Technical 21/25, Innovation
+14/20, Problem solving 17/20, User experience 12/15, Scalability 4/10, Presentation 7/10.
+Seven of its findings were fixed afterwards. Each has one commit labelled "Audit fix",
+with tests. None was taken from held-out data, and no held-out set was run.
+
+| # | Finding | Commit |
+|---|---|---|
+| 1 | A named subject not in memory got another subject's answer. Now it abstains: "I have no memory about X." | `5b5aee7` |
+| 2 | "History of X in 2024" listed other years. Now only claims valid then | `9a1d59b` |
+| 3 | A retry lost the failed segment's scope, ref and start date. Now restored | `2d74492` |
+| 4 | Copied evidence (resumed timeline, pooled support) lost its ref and method. Now every field is copied | `bc29c35` |
+| 5 | "Where is X based?" read the office slot, while "X is based in" writes home for a person. Now the same slot | `dc7b657` |
+| 6 | Search cost: 108.63 ms at 250 claims. Now 9.0 ms (word cache, 50-claim shortlist, floor 0.65 kept) | `6fcf38d` |
+| 7 | Out-of-order replay showed two "active" values. Now the last revision written is used | `c1f97e8` |
+
+| Measure | Before (`f1f0ad1`) | After (`c1f97e8`) |
+|---|---:|---:|
+| Tests | 758 | 800 |
+| Demo checks | 33 / 33 | 33 / 33 |
+| Decision benchmark, core / paraphrase | 59/60, 15/26 | 59/60, 15/26 |
+| Retrieval validation | 33 / 33 | 33 / 33 |
+| Search at 25 / 100 / 250 claims, ms (before: at `dc7b657`, just before fix 6) | 11.4 / 42.8 / 106.7 | 3.3 / 6.2 / 9.0 |
+
+Two differences from the request and two open findings are in `docs/FINAL_REPORT.md`
+("Audit V2 fixes"):
+- a retry is recorded when it happens, not at the original record time;
+- the shortlist is lexical;
+- a staleness warning can still cross time axes;
+- the LLM adapter can report a partial extraction as complete.
+
 ## Project layout
 
 ```
@@ -215,7 +254,7 @@ memorymesh/
   ui/          the static page
   demo/        scenario.yaml and the runner
 eval/          decision, extraction and retrieval benchmarks; held-out runner and graded results
-tests/         758 tests
+tests/         800 tests
 docs/
   adr/             one record per key design decision
   DEMO_SCRIPT.md   ten scenes, under five minutes

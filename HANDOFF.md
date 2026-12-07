@@ -1,18 +1,19 @@
 # HANDOFF
 
-State of MemoryMesh on 7 December 2026, at the end of the v2 sprint, for whoever
-continues it. Read `CLAUDE.md` first for how to run things and the invariants.
+State of MemoryMesh on 7 December 2026, after the v2 sprint and the seven audit V2
+fixes, for whoever continues it. Read `CLAUDE.md` first for how to run things and the invariants.
 `docs/FINAL_REPORT.md` explains what changed after the independent evaluation and why.
 
 ## Where the work is
 
-- Branch `memorymesh-v2`, local only. It is **not pushed and not merged into `main`**.
-  `main` is the evaluated version (`9a398f0` plus nothing).
-- One commit per item; `git log --oneline main..memorymesh-v2` lists them.
+- Branch `main` on GitHub (`https://github.com/sAdiQ-26/memorymesh`). `memorymesh-v2`
+  was fast-forwarded into it; the audit fixes (`5b5aee7` to `c1f97e8`) followed on `main`.
+- One commit per item; `git log --oneline 9a398f0..main` lists them.
 - The held-out item files (`eval/heldout_sadiq.jsonl`, `eval/heldout_v2_sadiq.jsonl`) are
   gitignored on purpose. Their graded results and the v2 trace are committed.
-- `MemoryMesh-technical-evaluation.pdf` (the Codex evaluation, 70/100) is at the repo
-  root and untracked.
+- `MemoryMesh-technical-evaluation.pdf` (the first evaluation, 70/100) and
+  `MemoryMesh-V2-Evaluation.pdf` (the second audit, 75/100 for `f1f0ad1`) are at the repo
+  root and untracked on purpose.
 
 ## What is done
 
@@ -31,31 +32,33 @@ continues it. Read `CLAUDE.md` first for how to run things and the invariants.
 | Temporal | Half-open windows, one insertion algorithm, bounded inserts split and resume the predecessor, result independent of arrival order (for positive claims) |
 | Confidence | Reliability × extraction confidence, noisy-OR across independent sources, contradiction penalty, read-time decay |
 | Dependencies | Condition-based, transitive staleness, cleared when the condition holds again; re-checked before every ingest; kept on corroboration; judged at the date asked about when a question names one |
-| Retrieval | Every parsed constraint kept on every path; word-coverage relevance with a floor of 0.65; abstains with a reason; answers carry question type, evidence and uncertainty |
+| Retrieval | Every parsed constraint kept on every path; an unknown named subject abstains; word-coverage relevance with a floor of 0.65, at most 50 claims scored (trigram shortlist) and word vectors cached; abstains with a reason; answers carry question type, evidence and uncertainty |
 | API | 17 paths. Two workspaces: real (default) and an in-memory demo chosen by a header. One write lock per workspace |
 | Agent tools | `remember`, `recall`, `explain` with JSON tool schemas; `python -m memorymesh.agent` chat loop and `--demo` script |
 | Benchmarks | Decision benchmark (86 statements), extraction dev set (76 items), retrieval validation and test sets (33 questions each), two held-out sets (30 items each, run once) |
 | UI | One static page: workspace badge, Load demo / Exit demo, graph coloured by status, claim detail with provenance, decisions and revisions, Ask with abstention reasons and a time slider, conflicts, decisions with Retry, Add with per-segment outcomes, demo |
 | Demo | `python -m memorymesh.demo`: 16 statements and 11 questions covering the nine required cases, 33 checks |
-| Tests | 758 passing, offline, no keys (`.venv/bin/python -m pytest -q`, about 15 seconds) |
-| Docs | README, ARCHITECTURE (formulas and 54 numbered decisions), `docs/adr/`, `docs/DEMO_SCRIPT.md`, `docs/FINAL_REPORT.md`, `docs/INTERVIEW_QA.md`, RESEARCH, CLAUDE, this file, `eval/README.md` |
+| Tests | 800 passing, offline, no keys (`.venv/bin/python -m pytest -q`, about 16 seconds) |
+| Docs | README, ARCHITECTURE (formulas and 61 numbered decisions), `docs/adr/`, `docs/DEMO_SCRIPT.md`, `docs/FINAL_REPORT.md`, `docs/INTERVIEW_QA.md`, RESEARCH, CLAUDE, this file, `eval/README.md` |
 
-## How it was verified (7 December 2026, at `9c59647`)
+## How it was verified (7 December 2026, at `c1f97e8`)
 
 | Command | Result |
 |---|---|
-| `.venv/bin/python -m pytest -q` | 758 passed |
+| `.venv/bin/python -m pytest -q` | 800 passed |
 | `.venv/bin/python -m memorymesh.demo` | 33 of 33 checks, exit 0 |
 | `.venv/bin/python -m eval.run` | core 59/60, paraphrase 15/26, all 74/86 |
 | `.venv/bin/python -m eval.extraction` | 76/76 (development set) |
 | `.venv/bin/python -m eval.questions` | 33/33 (validation set) |
+| `.venv/bin/python -m eval.latency` | search 3.30 / 6.16 / 9.01 ms at 25 / 100 / 250 claims (median of 7) |
 | Held-out v1, run once at `ced330b` | 7/30 strict PASS (`eval/heldout_results.md`) |
 | Held-out v2, run once at `e962e50` | 9/30 strict PASS (`eval/heldout_v2_results.md`) |
 | Retrieval test set, run once at `cc0d819` | 33/33 (`eval/README.md`) |
 
-- For item 5 and the post-hoc fixes (Decisions 49 to 54), each new piece was switched off
-  in turn and the full suite run ("mutation checks"). Every piece made at least one test
-  fail.
+- For item 5, the post-hoc fixes and the audit fixes (Decisions 49 to 61), each new piece
+  was switched off in turn and the full suite run ("mutation checks"). Every piece that
+  changes behaviour made at least one test fail; two speed-only pieces of Decision 60 are
+  covered by the latency numbers.
 - The UI was checked in a browser against a scratch database during the sprint, most
   recently after items 5d and 5e and Decision 50. No console errors were seen.
 
@@ -120,8 +123,8 @@ Extraction and language (the main limit: most held-out failures are here):
 15. **The question parser** handles one entity, one predicate (by keyword), one date and
     one scope per question. Known gaps:
     - "Where does Rita work?" maps to the team (`works_in`), not the employer.
-    - "Where is Rita based?" maps to `office_location` (its keyword "based"), though for
-      a person "based in" now means home.
+    - "Where is Rita based?" reads home (`lives_in`) for a person (Decision 59). A
+      person with only an office gets an abstention, not the office.
     - A history question with no subject abstains.
     - A question that matches only through a synonym abstains.
 16. **The hashing embedder is lexical.** Predicate matching relies on a word guard plus a
@@ -135,23 +138,28 @@ Engineering:
 18. **Not built for scale.** `decisions_for_claim` and the pooling eligibility check scan
     the decision log, alias lookup scans all entities, the graph is rebuilt in full on
     each `/graph` and `/claims/{id}` request, every ingest re-checks every dependency, and
-    record-time queries run one revision query per claim. All fine at demo size.
+    record-time queries run one revision query per claim. All fine at demo size. Only
+    the search was bounded (Decision 60): it scores at most 50 claims, but still loads
+    every believed claim to shortlist them.
 19. **One process.** The write locks are in-process; several uvicorn workers would not
     share them. SQLite is single-writer anyway. The demo workspace is lost on restart.
 20. **No authentication, no tenants, no schema migrations** (only the additive-column
     step for the v2 columns).
 21. **Graph layout** gets crowded for an entity with many claims. The graph library loads
     from a CDN.
-22. **No CI, no container file, no remote repository.**
+22. **No CI, no container file.** The repository is on GitHub; nothing runs there.
+23. **Two V2 audit findings are open.** A question with a past valid time and a later
+    record cutoff can show a staleness warning from after that valid time (the read-time
+    re-check runs only without a record cutoff). The LLM adapter treats any non-empty
+    model reply as covering the whole text, so a missed fact is reported as complete.
 
 ## Next steps, in priority order
 
 ### Before submission (8 December 2026, 23:59 IST)
 
-1. **Decide how to submit `memorymesh-v2`**: merge it into `main` locally, or submit the
-   branch. Either is the owner's call. Nothing has been pushed.
-2. **Push to GitHub** if the submission needs a link. Check the commit author first
-   (`git log --format='%an <%ae>' | sort -u`).
+1. Done: `memorymesh-v2` merged into `main` and pushed.
+2. **Fix limitation 23** if time allows, one commit per finding, the same way as the
+   other audit fixes.
 3. **Record the demo video** with `docs/DEMO_SCRIPT.md` (ten scenes, under five minutes).
 4. **Read the code you will be asked about** (`docs/INTERVIEW_QA.md` points to it):
    `engine/rules.py`, `engine/temporal.py`, `engine/confidence.py`, `engine/pipeline.py`
