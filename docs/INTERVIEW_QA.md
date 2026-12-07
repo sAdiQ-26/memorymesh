@@ -119,14 +119,16 @@ validation questions use the search path, so the floor is barely constrained fro
 ## 8. Your held-out score is 9 out of 30. Why should anyone trust this system?
 
 **Answer.** Because the number is real and the failures are safe.
-- The held-out sets are the only measures I did not write the labels for. Each was run
-  once, graded by hand, and committed with the raw output.
+- I wrote both held-out sets myself, independently of the coding agent that wrote the
+  rules. I kept them out of the repository and never tuned on them. Each was run once,
+  graded by hand, and committed with the raw output. They are the only measures whose
+  labels were not written alongside the rules.
 - v1 stored 6 false claims. v2 stored 0 false claims and gave 0 wrong answers. Almost
   every miss was a visible "not understood" that can be retried.
 - The engine is not the problem. The rule-based extractor has no pattern for wording such
   as "settled in" or "has been with".
-- My own benchmarks score higher (59/60 core), but I say plainly that those labels are
-  mine.
+- The other benchmarks score higher (59/60 core), but their labels were written in the
+  same development process as the rules, so I say plainly that they are not independent.
 - I fixed some held-out causes afterwards, labelled them post-hoc, and did not re-score
   them. The next step is measuring the LLM extractor on a set written by someone else.
 
