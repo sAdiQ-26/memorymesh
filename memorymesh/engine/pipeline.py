@@ -32,7 +32,8 @@ from memorymesh.core.models import (
     DecisionLog, Edge, EdgeType, Source, SourceKind, context_key,
 )
 from memorymesh.core.predicates import (
-    REGISTRY, PredicateRegistry, PredicateSpec, ValueRelation, normalize_value, value_relation,
+    REGISTRY, PredicateRegistry, PredicateSpec, ValueRelation, normalize_operator,
+    normalize_value, value_relation,
 )
 from memorymesh.core.timeutil import Clock, contains, to_naive_utc
 from memorymesh.engine import confidence as conf
@@ -481,13 +482,11 @@ class IngestionPipeline:
             elif action in (Action.SUPERSEDE, Action.RETROACTIVE_INSERT):
                 for extra in self._apply_insertion(claim, decision.plan, log, recorded):
                     touched[extra.id] = extra
-            if action != Action.REJECT:
-                for condition in conditions:
-                    on_entity = (self.entities.resolve(condition.entity) if condition.entity
-                                 else claim.subject)
-                    self.dependencies.add(
-                        claim, on_entity.id, self.registry.canonical(condition.predicate),
-                        condition.operator, condition.value, recorded)
+        if action != Action.REJECT:
+            added = self._add_dependencies(claim, conditions, recorded)
+            if action == Action.CORROBORATE and added:
+                log.reason += (f"; the statement also states the condition(s) "
+                               f"{', '.join(added)}, now kept on #{claim.id}")
 
         # Confidence depends on evidence and on open conflicts, so refresh both sides.
         for member in list(touched.values()):
@@ -509,6 +508,27 @@ class IngestionPipeline:
                 cand.subject_id, cand.predicate, recorded, recorded)
         self.session.flush()
         return IngestResult(log, claim, follow_ups)
+
+    def _add_dependencies(self, claim: Claim, conditions: list[DependencyCondition],
+                          recorded: datetime) -> list[str]:
+        """Attach a statement's conditions to `claim`, new or corroborated, skipping any
+        it already has. Returns the conditions added, as text."""
+        have = {(d.on_entity_id, d.on_predicate, d.operator, d.value)
+                for d in self.dependencies.dependencies_of(claim.id)}
+        added = []
+        for condition in conditions:
+            on_entity = (self.entities.resolve(condition.entity) if condition.entity
+                         else claim.subject)
+            predicate = self.registry.canonical(condition.predicate)
+            key = (on_entity.id, predicate, normalize_operator(condition.operator),
+                   str(condition.value))
+            if key in have:
+                continue
+            have.add(key)
+            self.dependencies.add(claim, on_entity.id, predicate, condition.operator,
+                                  condition.value, recorded)
+            added.append(f"{on_entity.canonical_name} {predicate} {key[2]} {key[3]}")
+        return added
 
     def _new_claim(self, cand: Candidate, item: ExtractedClaim, src: Source,
                    spec: PredicateSpec, recorded: datetime, log: DecisionLog) -> Claim:

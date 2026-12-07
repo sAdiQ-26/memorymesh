@@ -476,3 +476,11 @@ behaviour correct.
       used "favourite colour" as their example of an unknown attribute now use "car
       colour". Two extraction dev labels (`favourite_language`, `favourite_city`) were
       changed to the new predicate as part of this design change, not to match output.
+51. **A corroboration keeps the conditions it states** (v2, item 5b). Before, the
+    conditions of a statement ("(requires Python <= 3.11)") were attached only when it
+    created a claim. When it corroborated an existing claim, they were dropped, so a
+    later upgrade to 3.12 did not flag the claim. Now `_add_dependencies` attaches them
+    to the corroborated claim too. The corroboration's decision-log reason names them,
+    and the claim is evaluated at once (it is flagged immediately if the condition
+    already fails). A condition the claim already has is not stored twice. A different
+    condition is kept next to the old one, and the claim is flagged if either fails.

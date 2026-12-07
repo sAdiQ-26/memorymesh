@@ -178,3 +178,46 @@ def test_recheck_is_idempotent_and_propagates_transitively(ingest, session, pipe
         ("MARK_STALE", [library.id]), ("MARK_STALE", [feature.id])]
     assert "itself stale" in feature.stale_reason
     assert pipeline.recheck_dependencies("2025-06-03") == []
+
+
+# --- a condition that arrives with a corroboration (v2, item 5b) ---------------------
+
+PLAIN_LIBRARY = "Server A supports legacy-auth-lib."
+
+
+def test_a_corroboration_keeps_a_new_condition(ingest, session):
+    ingest("Server A uses Python 3.10.", "wiki", "2025-01-15")
+    library = ingest(PLAIN_LIBRARY, "wiki", "2025-02-01").claim
+    result = ingest(LIBRARY, "log", "2025-03-01")
+    assert result.decision.action == "CORROBORATE" and result.claim.id == library.id
+    dependency = session.scalars(select(Dependency)).one()
+    assert (dependency.claim_id, dependency.on_predicate, dependency.operator,
+            dependency.value) == (library.id, "uses_python_version", "<=", "3.11")
+    assert result.decision.reason.endswith(
+        f"also states the condition(s) Server A uses_python_version <= 3.11, "
+        f"now kept on #{library.id}")
+    assert library.is_stale is False
+    upgrade = ingest("Server A migrated to Python 3.12.", "log", "2025-06-01")
+    assert library.is_stale is True
+    assert [(f.action, f.rule) for f in upgrade.follow_ups] == [
+        ("MARK_STALE", "dependency_violated")]
+
+
+def test_a_repeated_condition_is_not_stored_twice(ingest, session):
+    ingest("Server A uses Python 3.10.", "wiki", "2025-01-15")
+    ingest(LIBRARY, "wiki", "2025-02-01")
+    result = ingest(LIBRARY, "log", "2025-03-01")
+    assert result.decision.action == "CORROBORATE"
+    assert len(session.scalars(select(Dependency)).all()) == 1
+    assert "also states the condition" not in result.decision.reason
+
+
+def test_a_condition_that_arrives_after_the_change_flags_at_once(ingest, session):
+    ingest("Server A uses Python 3.10.", "wiki", "2025-01-15")
+    library = ingest(PLAIN_LIBRARY, "wiki", "2025-02-01").claim
+    ingest("Server A migrated to Python 3.12.", "log", "2025-06-01")
+    assert library.is_stale is False  # no condition known yet
+    result = ingest(LIBRARY, "log", "2025-07-01")
+    assert result.decision.action == "CORROBORATE" and library.is_stale is True
+    assert [(f.action, f.rule) for f in result.follow_ups] == [
+        ("MARK_STALE", "dependency_violated")]
