@@ -1,13 +1,13 @@
 # HANDOFF
 
-State of MemoryMesh on 7 December 2026, after the v2 sprint and the seven audit V2
+State of MemoryMesh on 7 December 2026, after the v2 sprint and the nine audit V2
 fixes, for whoever continues it. Read `CLAUDE.md` first for how to run things and the invariants.
 `docs/FINAL_REPORT.md` explains what changed after the independent evaluation and why.
 
 ## Where the work is
 
 - Branch `main` on GitHub (`https://github.com/sAdiQ-26/memorymesh`). `memorymesh-v2`
-  was fast-forwarded into it; the audit fixes (`5b5aee7` to `c1f97e8`) followed on `main`.
+  was fast-forwarded into it; the audit fixes (`5b5aee7` to `8d7a935`) followed on `main`.
 - One commit per item; `git log --oneline 9a398f0..main` lists them.
 - The held-out item files (`eval/heldout_sadiq.jsonl`, `eval/heldout_v2_sadiq.jsonl`) are
   gitignored on purpose. Their graded results and the v2 trace are committed.
@@ -38,24 +38,24 @@ fixes, for whoever continues it. Read `CLAUDE.md` first for how to run things an
 | Benchmarks | Decision benchmark (86 statements), extraction dev set (76 items), retrieval validation and test sets (33 questions each), two held-out sets (30 items each, run once) |
 | UI | One static page: workspace badge, Load demo / Exit demo, graph coloured by status, claim detail with provenance, decisions and revisions, Ask with abstention reasons and a time slider, conflicts, decisions with Retry, Add with per-segment outcomes, demo |
 | Demo | `python -m memorymesh.demo`: 16 statements and 11 questions covering the nine required cases, 33 checks |
-| Tests | 800 passing, offline, no keys (`.venv/bin/python -m pytest -q`, about 16 seconds) |
-| Docs | README, ARCHITECTURE (formulas and 61 numbered decisions), `docs/adr/`, `docs/DEMO_SCRIPT.md`, `docs/FINAL_REPORT.md`, `docs/INTERVIEW_QA.md`, RESEARCH, CLAUDE, this file, `eval/README.md` |
+| Tests | 812 passing, offline, no keys (`.venv/bin/python -m pytest -q`, about 16 seconds) |
+| Docs | README, ARCHITECTURE (formulas and 63 numbered decisions), `docs/adr/`, `docs/DEMO_SCRIPT.md`, `docs/FINAL_REPORT.md`, `docs/INTERVIEW_QA.md`, RESEARCH, CLAUDE, this file, `eval/README.md` |
 
-## How it was verified (7 December 2026, at `c1f97e8`)
+## How it was verified (7 December 2026, at `8d7a935`)
 
 | Command | Result |
 |---|---|
-| `.venv/bin/python -m pytest -q` | 800 passed |
+| `.venv/bin/python -m pytest -q` | 812 passed |
 | `.venv/bin/python -m memorymesh.demo` | 33 of 33 checks, exit 0 |
 | `.venv/bin/python -m eval.run` | core 59/60, paraphrase 15/26, all 74/86 |
 | `.venv/bin/python -m eval.extraction` | 76/76 (development set) |
 | `.venv/bin/python -m eval.questions` | 33/33 (validation set) |
-| `.venv/bin/python -m eval.latency` | search 3.30 / 6.16 / 9.01 ms at 25 / 100 / 250 claims (median of 7) |
+| `.venv/bin/python -m eval.latency` | search 3.37 / 6.13 / 9.09 ms at 25 / 100 / 250 claims (median of 7) |
 | Held-out v1, run once at `ced330b` | 7/30 strict PASS (`eval/heldout_results.md`) |
 | Held-out v2, run once at `e962e50` | 9/30 strict PASS (`eval/heldout_v2_results.md`) |
 | Retrieval test set, run once at `cc0d819` | 33/33 (`eval/README.md`) |
 
-- For item 5, the post-hoc fixes and the audit fixes (Decisions 49 to 61), each new piece
+- For item 5, the post-hoc fixes and the audit fixes (Decisions 49 to 63), each new piece
   was switched off in turn and the full suite run ("mutation checks"). Every piece that
   changes behaviour made at least one test fail; two speed-only pieces of Decision 60 are
   covered by the latency numbers.
@@ -158,8 +158,7 @@ Engineering:
 ### Before submission (8 December 2026, 23:59 IST)
 
 1. Done: `memorymesh-v2` merged into `main` and pushed.
-2. **Fix limitation 23** if time allows, one commit per finding, the same way as the
-   other audit fixes.
+2. Done: the two remaining audit findings (audit fixes 8 and 9).
 3. **Record the demo video** with `docs/DEMO_SCRIPT.md` (ten scenes, under five minutes).
 4. **Read the code you will be asked about** (`docs/INTERVIEW_QA.md` points to it):
    `engine/rules.py`, `engine/temporal.py`, `engine/confidence.py`, `engine/pipeline.py`

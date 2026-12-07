@@ -2,7 +2,7 @@
 
 SpectoV National Hackathon '26, AI track, SNH-AI-03 (conflict-aware long-term AI memory).
 Written on 7 December 2026 for the submission on 8 December 2026, on branch `main`. The v2
-sprint ended at `9c59647`; the audit V2 fixes (next section) end at `c1f97e8`.
+sprint ended at `9c59647`; the audit V2 fixes (next section) end at `8d7a935`.
 
 ## Summary
 
@@ -24,7 +24,7 @@ sprint ended at `9c59647`; the audit V2 fixes (next section) end at `c1f97e8`.
   guessing.
 - The LLM extractor exists behind an interface but has never been run against a real
   API, so it has no measured number.
-- **A second independent audit** scored the v2 code (`f1f0ad1`) at **75/100**. Seven of
+- **A second independent audit** scored the v2 code (`f1f0ad1`) at **75/100**. Nine of
   its findings were then fixed (next section); those fixes have no independent score.
 
 ## Audit V2 fixes
@@ -41,8 +41,9 @@ The second audit ("MemoryMesh V2 evaluation", 7 December 2026) scored `f1f0ad1`:
 | Presentation | 6 / 10 | 7 / 10 |
 | **Total** | **70** | **75** |
 
-Its most serious finding was a confident answer about the wrong subject. The seven fixes
-below come from its findings, not from held-out data. Each defect was reproduced first,
+Its most serious finding was a confident answer about the wrong subject. The nine fixes
+below come from its findings, not from held-out data. Fixes 1 to 7 were the owner's first
+request; 8 and 9 were findings outside it, fixed when the owner asked. Each defect was reproduced first,
 then fixed in one commit labelled "Audit fix", with tests. No held-out set was run, and
 the retrieval test split was not re-run.
 
@@ -55,12 +56,14 @@ the retrieval test split was not re-run.
 | 5 | "Rita is based in Delhi" stored a home, but "Where is Rita based?" found nothing | For a person, a "based" question reads `lives_in`; "office" keeps `office_location` (ADR 0007, Decision 59) | `dc7b657` | → 786 |
 | 6 | A search took 108.63 ms at 250 claims (V1: 17.15 ms) | Word vectors cached per embedder; at most 50 claims scored, picked by a trigram shortlist with a ranking tie-break; each word pair compared once per search. The 0.65 floor is unchanged (Decision 60) | `6fcf38d` | → 796 |
 | 7 | Out-of-order replay: Vega 3.10 and 3.12 both "active" on 1 April | A record-time query uses the last revision written, not the latest supplied record time (Decision 61) | `c1f97e8` | → 800 |
+| 8 | The library in March, asked with a July record cutoff, was "stale because the current value is 3.12" | With a cutoff, conditions are still re-checked at the time asked about, using only conditions and base claims known by the cutoff (Decision 62) | `42de74f` | → 807 |
+| 9 | A model reply that covered "Tern uses Python 3.12." but not "Ada lives in Bern" was one understood segment, "complete" | Model claims are assigned to clauses; a clause with none falls back to the rules or is reported as not understood (Decision 63) | `8d7a935` | → 812 |
 
-**Numbers after the fixes** (7 December 2026, at `c1f97e8`):
+**Numbers after the fixes** (7 December 2026, at `8d7a935`):
 
-| Measure | Command | Before (`f1f0ad1`) | After (`c1f97e8`) |
+| Measure | Command | Before (`f1f0ad1`) | After (`8d7a935`) |
 |---|---|---:|---:|
-| Tests | `.venv/bin/python -m pytest -q` | 758 passed | 800 passed |
+| Tests | `.venv/bin/python -m pytest -q` | 758 passed | 812 passed |
 | Demo checks | `.venv/bin/python -m memorymesh.demo` | 33 / 33 | 33 / 33 |
 | Decision benchmark | `.venv/bin/python -m eval.run` | core 59/60, paraphrase 15/26 | unchanged |
 | Extraction development set | `.venv/bin/python -m eval.extraction` | 76 / 76 | 76 / 76 |
@@ -68,14 +71,15 @@ the retrieval test split was not re-run.
 
 **Search latency** (`.venv/bin/python -m eval.latency`, the audit's method: one TestClient,
 in-memory SQLite, one version claim per entity, a fresh database per size, median of 7
-requests after 1 warm-up, same machine; "Before" measured at `dc7b657`, just before fix 6):
+requests after 1 warm-up, same machine; "Before" measured at `dc7b657`, just before fix 6;
+"after" at `8d7a935`):
 
 | Route | 25 claims | 100 claims | 250 claims |
 |---|---:|---:|---:|
 | Search "lavender sunset", before | 11.40 ms | 42.76 ms | 106.66 ms |
-| Search "lavender sunset", after | 3.30 ms | 6.16 ms | 9.01 ms |
-| Named lookup, after | 1.54 ms | 1.70 ms | 2.21 ms |
-| Whole graph, after (not changed) | 1.81 ms | 3.68 ms | 7.72 ms |
+| Search "lavender sunset", after | 3.37 ms | 6.13 ms | 9.09 ms |
+| Named lookup, after | 1.55 ms | 1.72 ms | 2.24 ms |
+| Whole graph, after (not changed) | 1.82 ms | 3.71 ms | 7.70 ms |
 
 The search abstains in every row, as it should. For comparison, the audit measured 12.31 /
 43.87 / 108.63 ms on its own machine. On a scratch memory of 276 claims, 112 searches gave
@@ -100,13 +104,11 @@ changed.
   Every piece that changes behaviour made at least one test fail. The word-pair memo and
   the shared default embedder only change speed, so only the latency numbers cover them.
 
-**Two audit findings were not in scope and are not fixed** (both re-checked at
-`c1f97e8`):
-- A question with a past valid time and a later record cutoff shows a staleness warning
-  from after the valid time. Example: the library in March, known in July, is "stale
-  because the current value is 3.12".
-- The LLM adapter treats any non-empty model reply as covering the whole text. A reply
-  that misses a fact is reported as a complete extraction.
+- **Fix 8:** a question with a record time but no valid time keeps the flag as it was
+  recorded then.
+- **Fix 9:** coverage is per clause, so a clause with two facts counts as covered if the
+  model returned one of them. It is tested with scripted model replies only; the live
+  model path has still never run.
 
 ## 1. Starting point
 
@@ -264,8 +266,8 @@ the submitted `9a398f0` is still 70/100. The second audit then scored `f1f0ad1` 
    and decision log. Only the search cost was bounded (audit fix 6).
 8. **Not verified**: the LLM paths against real APIs, Postgres, Python 3.12/3.13, a clean
    install on another machine, the JavaScript.
-9. **Two V2 audit findings are open**: a staleness warning can cross time axes, and the
-   LLM adapter can report a partial extraction as complete ("Audit V2 fixes").
+9. **LLM coverage is per clause** (audit fix 9): a clause with two facts counts as covered
+   if the model returned one of them.
 
 ## 6. How the work was done
 
@@ -315,7 +317,7 @@ The held-out item files are not in the repository. Their graded results are comm
 
 The v2 fixes and these documents were written with Claude Code (Claude Opus 5.5) under
 the project owner's direction. The owner:
-- approved each design decision (D1–D7, Decision 43, the post-hoc fixes, the seven
+- approved each design decision (D1–D7, Decision 43, the post-hoc fixes, the nine
   audit fixes);
 - wrote both held-out sets;
 - set the rules above.

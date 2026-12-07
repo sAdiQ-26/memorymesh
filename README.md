@@ -54,7 +54,7 @@ python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 
 .venv/bin/python -m memorymesh.demo     # run the demo scenario, print the report
-.venv/bin/python -m pytest -q           # 800 tests, offline
+.venv/bin/python -m pytest -q           # 812 tests, offline
 .venv/bin/python -m eval.run            # decision benchmark: precision and recall per action
 .venv/bin/python -m eval.extraction     # extraction development set
 .venv/bin/python -m eval.questions      # retrieval validation set
@@ -163,13 +163,13 @@ Writes are serialised per workspace with an in-process lock; run a single worker
 Every number here comes from a command in this repository, run on 7 December 2026 at the
 commit that last changed it. `docs/FINAL_REPORT.md` has the full account.
 
-- **Tests and demo:** `pytest -q` gives 800 passed. `python -m memorymesh.demo` passes 33
+- **Tests and demo:** `pytest -q` gives 812 passed. `python -m memorymesh.demo` passes 33
   of 33 checks. Both run offline with no keys on Python 3.14.
 - **Independent audits:** the submitted version (`9a398f0`) scored 70/100. A second audit
-  scored the v2 code (`f1f0ad1`) at 75/100. Seven of its findings were fixed afterwards
+  scored the v2 code (`f1f0ad1`) at 75/100. Nine of its findings were fixed afterwards
   (below). Those fixes have no independent score.
 - **Search latency** (`python -m eval.latency`, median of 7 requests on one machine): a
-  search over 25 / 100 / 250 claims takes 3.3 / 6.2 / 9.0 ms, down from 11.4 / 42.8 /
+  search over 25 / 100 / 250 claims takes 3.4 / 6.1 / 9.1 ms, down from 11.4 / 42.8 /
   106.7 ms. This is a diagnostic of growth on in-memory SQLite, not a capacity test.
 - **Held-out sets: the only independent measures.** Each set has 30 items, written by
   the project owner. Each was kept out of the repository, not read during development,
@@ -212,7 +212,7 @@ commit that last changed it. `docs/FINAL_REPORT.md` has the full account.
 
 The second independent audit scored `f1f0ad1` at 75/100: Technical 21/25, Innovation
 14/20, Problem solving 17/20, User experience 12/15, Scalability 4/10, Presentation 7/10.
-Seven of its findings were fixed afterwards. Each has one commit labelled "Audit fix",
+Nine of its findings were fixed afterwards. Each has one commit labelled "Audit fix",
 with tests. None was taken from held-out data, and no held-out set was run.
 
 | # | Finding | Commit |
@@ -224,21 +224,21 @@ with tests. None was taken from held-out data, and no held-out set was run.
 | 5 | "Where is X based?" read the office slot, while "X is based in" writes home for a person. Now the same slot | `dc7b657` |
 | 6 | Search cost: 108.63 ms at 250 claims. Now 9.0 ms (word cache, 50-claim shortlist, floor 0.65 kept) | `6fcf38d` |
 | 7 | Out-of-order replay showed two "active" values. Now the last revision written is used | `c1f97e8` |
+| 8 | A past time asked with a later record cutoff showed a warning from after that time. Now judged at the time asked, with what was known by the cutoff | `42de74f` |
+| 9 | The LLM path called an input "complete" when the model skipped a sentence. Now a skipped clause falls back to the rules or is reported as not understood | `8d7a935` |
 
-| Measure | Before (`f1f0ad1`) | After (`c1f97e8`) |
+| Measure | Before (`f1f0ad1`) | After (`8d7a935`) |
 |---|---:|---:|
-| Tests | 758 | 800 |
+| Tests | 758 | 812 |
 | Demo checks | 33 / 33 | 33 / 33 |
 | Decision benchmark, core / paraphrase | 59/60, 15/26 | 59/60, 15/26 |
 | Retrieval validation | 33 / 33 | 33 / 33 |
-| Search at 25 / 100 / 250 claims, ms (before: at `dc7b657`, just before fix 6) | 11.4 / 42.8 / 106.7 | 3.3 / 6.2 / 9.0 |
+| Search at 25 / 100 / 250 claims, ms (before: at `dc7b657`, just before fix 6) | 11.4 / 42.8 / 106.7 | 3.4 / 6.1 / 9.1 |
 
-Two differences from the request and two open findings are in `docs/FINAL_REPORT.md`
-("Audit V2 fixes"):
+The trade-offs are in `docs/FINAL_REPORT.md` ("Audit V2 fixes"). Among them:
 - a retry is recorded when it happens, not at the original record time;
 - the shortlist is lexical;
-- a staleness warning can still cross time axes;
-- the LLM adapter can report a partial extraction as complete.
+- LLM coverage is checked per clause, and only with scripted model replies.
 
 ## Project layout
 
@@ -254,7 +254,7 @@ memorymesh/
   ui/          the static page
   demo/        scenario.yaml and the runner
 eval/          decision, extraction and retrieval benchmarks; held-out runner and graded results
-tests/         800 tests
+tests/         812 tests
 docs/
   adr/             one record per key design decision
   DEMO_SCRIPT.md   ten scenes, under five minutes
