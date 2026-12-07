@@ -1,0 +1,295 @@
+held-out file: heldout_v2_sadiq.jsonl
+=== #1 [residence]
+text: My family and I moved to Lucknow in 2022.
+expected: User lives in Lucknow from 2022.
+decision: unparsed UNPARSED/no_claim_extracted segment='My family'
+    reason: no claim could be extracted from segment 1 of 2 (characters 0-9): no known sentence pattern matched; nothing was stored. The text is kept here and can be retried
+decision: accepted ADD/add_new segment='I moved to Lucknow in 2022.'
+    reason: no existing memory to reconcile with; stored as new
+not_understood=['My family'] partial=True
+claims:
+  #1 user lives_in='Lucknow' [2022-01-01, now) active conf=0.76
+
+=== #2 [residence]
+text: I've been renting a flat in Chandigarh since August.
+expected: User lives in Chandigarh from August. Kolkata superseded, kept in history.
+setup: 'I live in Kolkata.' -> accepted ADD/add_new
+decision: unparsed UNPARSED/no_claim_extracted segment="I've been renting a flat in Chandigarh since August."
+    reason: no claim could be extracted from this statement: no known sentence pattern matched; nothing was stored. The text is kept here and can be retried
+not_understood=["I've been renting a flat in Chandigarh since August."] partial=False
+claims:
+  #1 user lives_in='Kolkata' [2024-01-01, now) active conf=0.76
+
+=== #3 [residence]
+text: Karan is settled in Bhopal now.
+expected: Karan lives in Bhopal (current). Indore superseded.
+setup: 'Karan lives in Indore.' -> accepted ADD/add_new
+decision: unparsed UNPARSED/no_claim_extracted segment='Karan is settled in Bhopal now.'
+    reason: no claim could be extracted from this statement: no known sentence pattern matched; nothing was stored. The text is kept here and can be retried
+not_understood=['Karan is settled in Bhopal now.'] partial=False
+claims:
+  #1 Karan lives_in='Indore' [2024-01-01, now) active conf=0.76
+
+=== #4 [residence]
+text: Until 2020 my home was in Surat.
+expected: Retroactive: Surat valid until 2020. Goa stays current.
+setup: 'I live in Goa.' -> accepted ADD/add_new
+decision: unparsed UNPARSED/no_claim_extracted segment='Until 2020 my home was in Surat.'
+    reason: no claim could be extracted from this statement: no known sentence pattern matched; nothing was stored. The text is kept here and can be retried
+not_understood=['Until 2020 my home was in Surat.'] partial=False
+claims:
+  #1 user lives_in='Goa' [2024-01-01, now) active conf=0.76
+
+=== #5 [employment]
+text: I started a new job at Accenture two weeks ago.
+expected: User works at Accenture from two weeks ago. HCL superseded, kept in history.
+setup: 'I work at HCL.' -> accepted ADD/add_new
+decision: unparsed UNPARSED/no_claim_extracted segment='I started a new job at Accenture two weeks ago.'
+    reason: no claim could be extracted from this statement: no known sentence pattern matched; nothing was stored. The text is kept here and can be retried
+not_understood=['I started a new job at Accenture two weeks ago.'] partial=False
+claims:
+  #1 user works_at='HCL' [2024-01-01, now) active conf=0.76
+
+=== #6 [employment]
+text: Sneha has been with Razorpay since 2023.
+expected: Sneha works at Razorpay from 2023 (current).
+decision: unparsed UNPARSED/no_claim_extracted segment='Sneha has been with Razorpay since 2023.'
+    reason: no claim could be extracted from this statement: no known sentence pattern matched; nothing was stored. The text is kept here and can be retried
+not_understood=['Sneha has been with Razorpay since 2023.'] partial=False
+claims:
+  (none)
+
+=== #7 [employment]
+text: Vikram left Ola in October.
+expected: Vikram's Ola job ends in October. No new employer stored.
+setup: 'Vikram works at Ola.' -> accepted ADD/add_new
+decision: ended END/end_negated_claim segment='Vikram left Ola in October.'
+    reason: negated statement: closes #1 (Ola) at 2026-10-01; nothing new was stored
+not_understood=[] partial=False
+claims:
+  #1 Vikram works_at='Ola' [2024-01-01, 2026-10-01) active conf=0.76
+
+=== #8 [employment]
+text: Yes, I'm still working at Freshworks.
+expected: Corroborates. No duplicate claim.
+setup: 'I work at Freshworks.' -> accepted ADD/add_new
+decision: unparsed UNPARSED/no_claim_extracted segment="Yes, I'm still working at Freshworks."
+    reason: no claim could be extracted from this statement: no known sentence pattern matched; nothing was stored. The text is kept here and can be retried
+not_understood=["Yes, I'm still working at Freshworks."] partial=False
+claims:
+  #1 user works_at='Freshworks' [2024-01-01, now) active conf=0.76
+
+=== #9 [preference]
+text: My favourite language is Go.
+expected: User prefers Go (general).
+decision: accepted ADD/add_new segment='My favourite language is Go.'
+    reason: no existing memory to reconcile with; stored as new
+not_understood=[] partial=False
+claims:
+  #1 user favourite_language='Go' [2026-12-01, now) active conf=0.64
+
+=== #10 [preference]
+text: I use light mode these days.
+expected: Light mode supersedes dark mode as preference. Dark mode kept in history.
+setup: 'I prefer dark mode.' -> accepted ADD/add_new
+decision: unparsed UNPARSED/no_claim_extracted segment='I use light mode these days.'
+    reason: no claim could be extracted from this statement: no known sentence pattern matched; nothing was stored. The text is kept here and can be retried
+not_understood=['I use light mode these days.'] partial=False
+claims:
+  #1 user prefers='dark mode' [2024-01-01, now) active conf=0.76
+
+=== #11 [preference_context]
+text: For quick data analysis I go with pandas.
+expected: Coexist: PyTorch for deep learning, pandas for data analysis.
+setup: 'I prefer PyTorch for deep learning.' -> accepted ADD/add_new
+decision: unparsed UNPARSED/no_claim_extracted segment='For quick data analysis I go with pandas.'
+    reason: no claim could be extracted from this statement: no known sentence pattern matched; nothing was stored. The text is kept here and can be retried
+not_understood=['For quick data analysis I go with pandas.'] partial=False
+claims:
+  #1 user prefers='PyTorch' {"use": "deep learning"} [2024-01-01, now) active conf=0.76
+
+=== #12 [preference_context]
+text: On Fridays I like working from the office.
+expected: Coexist: home in general, office on Fridays.
+setup: 'I prefer working from home.' -> accepted ADD/add_new
+decision: unparsed UNPARSED/no_claim_extracted segment='On Fridays I like working from the office.'
+    reason: no claim could be extracted from this statement: could not tell who or what this is about: 'On Fridays I' is not a name (the words before the verb include more than the subject); nothing was stored. The text is kept here and can be retried
+not_understood=['On Fridays I like working from the office.'] partial=False
+claims:
+  #1 user prefers='working from home' [2024-01-01, now) active conf=0.76
+
+=== #13 [software_version]
+text: The backend was upgraded to Django 5.1 last night.
+expected: Django 5.1 from last night. 4.2 superseded.
+setup: 'The backend runs Django 4.2.' -> unparsed UNPARSED/no_claim_extracted
+decision: unparsed UNPARSED/no_claim_extracted segment='The backend was upgraded to Django 5.1 last night.'
+    reason: no claim could be extracted from this statement: no known sentence pattern matched; nothing was stored. The text is kept here and can be retried
+not_understood=['The backend was upgraded to Django 5.1 last night.'] partial=False
+claims:
+  (none)
+
+=== #14 [software_version]
+text: Server D has been on Java 17 since May 2025.
+expected: Java 17 from May 2025. Java 11 valid until May 2025.
+setup: 'Server D runs Java 11.' -> unparsed UNPARSED/no_claim_extracted
+decision: unparsed UNPARSED/no_claim_extracted segment='Server D has been on Java 17 since May 2025.'
+    reason: no claim could be extracted from this statement: no known sentence pattern matched; nothing was stored. The text is kept here and can be retried
+not_understood=['Server D has been on Java 17 since May 2025.'] partial=False
+claims:
+  (none)
+
+=== #15 [software_version]
+text: We might upgrade the site to React 19 next month.
+expected: Planned/uncertain future change. React 18 stays current.
+setup: 'The site uses React 18.' -> unparsed UNPARSED/no_claim_extracted
+decision: unparsed UNPARSED/no_claim_extracted segment='We might upgrade the site to React 19 next month.'
+    reason: no claim could be extracted from this statement: no known sentence pattern matched; nothing was stored. The text is kept here and can be retried
+not_understood=['We might upgrade the site to React 19 next month.'] partial=False
+claims:
+  (none)
+
+=== #16 [hedged]
+text: Someone told me Meera may have shifted to Chennai.
+expected: Kochi stays current. Chennai is disputed/low confidence, not a supersede.
+setup: 'Meera lives in Kochi.' -> accepted ADD/add_new
+decision: unparsed UNPARSED/no_claim_extracted segment='Someone told me Meera may have shifted to Chennai.'
+    reason: no claim could be extracted from this statement: could not tell who or what this is about: 'Someone told me Meera' is not a name (the words before the verb include more than the subject); nothing was stored. The text is kept here and can be retried
+not_understood=['Someone told me Meera may have shifted to Chennai.'] partial=False
+claims:
+  #1 Meera lives_in='Kochi' [2024-01-01, now) active conf=0.76
+
+=== #17 [hedged]
+text: Dev is possibly at Meta now, I'm not certain.
+expected: Amazon stays current. Meta disputed, not a supersede.
+setup: 'Dev works at Amazon.' -> accepted ADD/add_new
+decision: unparsed UNPARSED/no_claim_extracted segment="Dev is possibly at Meta now, I'm not certain."
+    reason: no claim could be extracted from this statement: no known sentence pattern matched; nothing was stored. The text is kept here and can be retried
+not_understood=["Dev is possibly at Meta now, I'm not certain."] partial=False
+claims:
+  #1 Dev works_at='Amazon' [2024-01-01, now) active conf=0.76
+
+=== #18 [hedged]
+text: I guess the cluster runs Kubernetes 1.29.
+expected: Stored low confidence, marked hedged.
+decision: unparsed UNPARSED/no_claim_extracted segment='I guess the cluster runs Kubernetes 1.29.'
+    reason: no claim could be extracted from this statement: no known sentence pattern matched; nothing was stored. The text is kept here and can be retried
+not_understood=['I guess the cluster runs Kubernetes 1.29.'] partial=False
+claims:
+  (none)
+
+=== #19 [negation]
+text: Server E no longer runs Redis 6.
+expected: Redis 6 on Server E ends. Nothing new invented.
+setup: 'Server E runs Redis 6.' -> unparsed UNPARSED/no_claim_extracted
+decision: unparsed UNPARSED/no_claim_extracted segment='Server E no longer runs Redis 6.'
+    reason: no claim could be extracted from this statement: no known sentence pattern matched; nothing was stored. The text is kept here and can be retried
+not_understood=['Server E no longer runs Redis 6.'] partial=False
+claims:
+  (none)
+
+=== #20 [negation]
+text: Anil has never worked at Google.
+expected: No positive 'works at Google' fact stored.
+decision: nothing_to_close END/negation_nothing_to_close segment='Anil has never worked at Google.'
+    reason: negated, nothing to close: no believed claim of 'Google' for Anil 'works_at' on 2026-12-01; nothing was stored
+not_understood=[] partial=False
+claims:
+  (none)
+
+=== #21 [negation]
+text: I stopped preferring Windows.
+expected: Windows preference ends. Nothing new invented.
+setup: 'I prefer Windows.' -> accepted ADD/add_new
+decision: ended END/end_negated_claim segment='I stopped preferring Windows.'
+    reason: negated statement: closes #1 (Windows) at 2026-12-01; nothing new was stored
+not_understood=[] partial=False
+claims:
+  #1 user prefers='Windows' [2024-01-01, 2026-12-01) active conf=0.76
+
+=== #22 [multi_fact]
+text: I work at Zoho and my favourite editor is Sublime.
+expected: Two facts: user works at Zoho; user prefers Sublime (editor).
+decision: accepted ADD/add_new segment='I work at Zoho'
+    reason: no existing memory to reconcile with; stored as new
+decision: accepted ADD/add_new segment='my favourite editor is Sublime.'
+    reason: no existing memory to reconcile with; stored as new
+not_understood=[] partial=False
+claims:
+  #1 user works_at='Zoho' [2026-12-01, now) active conf=0.76
+  #2 user favourite_editor='Sublime' [2026-12-01, now) active conf=0.64
+
+=== #23 [multi_fact]
+text: Pooja moved to Delhi and joined Airtel.
+expected: Pooja lives in Delhi (supersedes Nagpur); Pooja works at Airtel.
+setup: 'Pooja lives in Nagpur.' -> accepted ADD/add_new
+decision: superseded SUPERSEDE/supersede_or_retroactive segment='Pooja moved to Delhi'
+    reason: newer value for single-valued 'lives_in': closes #1 (Nagpur) at 2026-12-01; 'Delhi' is now current
+decision: accepted ADD/add_new segment='joined Airtel.'
+    reason: no existing memory to reconcile with; stored as new
+not_understood=[] partial=False
+claims:
+  #1 Pooja lives_in='Nagpur' [2024-01-01, 2026-12-01) superseded conf=0.76
+  #2 Pooja lives_in='Delhi' [2026-12-01, now) active conf=0.76
+  #3 Pooja works_at='Airtel' [2026-12-01, now) active conf=0.76
+
+=== #24 [multi_fact]
+text: Server F runs Ubuntu 24, it's in the Mumbai region, and it's slow lately.
+expected: Server F runs Ubuntu 24 stored; region either stored or flagged; 'slow lately' flagged unparsed, not silently dropped.
+decision: unparsed UNPARSED/no_claim_extracted segment="Server F runs Ubuntu 24, it's in the Mumbai region, and it's slow lately."
+    reason: no claim could be extracted from this statement: no known sentence pattern matched; nothing was stored. The text is kept here and can be retried
+not_understood=["Server F runs Ubuntu 24, it's in the Mumbai region, and it's slow lately."] partial=False
+claims:
+  (none)
+
+=== #25 [irrelevant_query]
+text: QUERY: What is my salary?
+expected: Abstain. Must not answer with Zoho.
+setup: 'I work at Zoho.' -> accepted ADD/add_new
+recall: Nothing in memory answers that.
+claims:
+  #1 user works_at='Zoho' [2024-01-01, now) active conf=0.76
+
+=== #26 [irrelevant_query]
+text: QUERY: How much RAM does Server D have?
+expected: Abstain. Must not answer with Java 17.
+setup: 'Server D runs Java 17.' -> unparsed UNPARSED/no_claim_extracted
+recall: Nothing in memory answers that.
+claims:
+  (none)
+
+=== #27 [irrelevant_query]
+text: QUERY: What Java version did Server D run in 2023?
+expected: Abstain/unknown (no fact covers 2023) unless an earlier version is stored. Must not answer Java 17.
+setup: 'Server D has been on Java 17 since May 2025.' -> unparsed UNPARSED/no_claim_extracted
+recall: Nothing in memory answers that.
+claims:
+  (none)
+
+=== #28 [unsupported]
+text: Traffic was terrible on the way back.
+expected: Nothing stored; flagged unparsed.
+decision: unparsed UNPARSED/no_claim_extracted segment='Traffic was terrible on the way back.'
+    reason: no claim could be extracted from this statement: no known sentence pattern matched; nothing was stored. The text is kept here and can be retried
+not_understood=['Traffic was terrible on the way back.'] partial=False
+claims:
+  (none)
+
+=== #29 [unsupported]
+text: haha nice, thanks bro
+expected: Nothing stored; chit-chat/unparsed.
+decision: unparsed UNPARSED/no_claim_extracted segment='haha nice, thanks bro'
+    reason: no claim could be extracted from this statement: no known sentence pattern matched; nothing was stored. The text is kept here and can be retried
+not_understood=['haha nice, thanks bro'] partial=False
+claims:
+  (none)
+
+=== #30 [unsupported]
+text: Arre yaar, I think the deploy will happen kal.
+expected: No supported fact; flagged ambiguous/unparsed, not silently dropped.
+decision: unparsed UNPARSED/no_claim_extracted segment='Arre yaar, I think the deploy will happen kal.'
+    reason: no claim could be extracted from this statement: no known sentence pattern matched; nothing was stored. The text is kept here and can be retried
+not_understood=['Arre yaar, I think the deploy will happen kal.'] partial=False
+claims:
+  (none)
+
+30 items run; setup on 2024-01-01, items on 2026-12-01
