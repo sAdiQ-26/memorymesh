@@ -5,7 +5,9 @@ The model id is always read from MEMORYMESH_LLM_MODEL; no default is baked in.
 
 Safety properties:
 - LLMExtractor falls back to the rule-based extractor on any failure or
-  malformed output, so ingestion never depends on the network.
+  malformed output, so ingestion never depends on the network. It also falls back
+  for each clause the model's claims do not cover, so a skipped fact is read by the
+  rules or reported as not understood, never counted as understood (Decision 63).
 - LLMConflictJudge answers UNSURE on any failure, which leaves the rule
   engine's own decision in place.
 
@@ -23,7 +25,7 @@ from typing import Callable, Protocol
 from memorymesh.core.predicates import REGISTRY, PredicateRegistry
 from memorymesh.core.timeutil import to_naive_utc
 from memorymesh.extraction.base import (
-    DependencyCondition, ExtractedClaim, Extractor, Verdict, extract_segments, whole_text_segment,
+    DependencyCondition, ExtractedClaim, Extractor, Segment, Verdict, extract_segments,
 )
 from memorymesh.extraction.rule_based import RuleBasedExtractor
 
@@ -126,24 +128,32 @@ class LLMExtractor:
         self.fallback = fallback or RuleBasedExtractor()
 
     def extract_segments(self, text: str, reference_time: datetime | None = None):
-        """The LLM reads the whole text as one segment. If it finds nothing, the
-        fallback splits the text into sentences, so each failed one is still logged."""
+        """The LLM reads the whole text once; the fallback's splitter cuts it into clauses.
+
+        Each model claim goes to the first clause that names its value, else its subject,
+        else the first clause. A clause with no model claim keeps the fallback's own
+        result for it: claims read by the rules (method "fallback"), or "not understood"
+        with a reason. So a fact the model skipped is never reported as understood
+        (Decision 63). With no model claims at all, every clause is the fallback's.
+        """
         claims = self._ask(text, reference_time)
-        if claims:
-            return [whole_text_segment(text, claims)]
         segments = extract_segments(self.fallback, text, reference_time)
-        for claim in (c for segment in segments for c in segment.claims):
-            claim.method = "fallback"
-        return segments
+        covered: dict[int, list[ExtractedClaim]] = {}
+        for claim in claims:
+            covered.setdefault(clause_of(claim, segments), []).append(claim)
+        result = []
+        for index, segment in enumerate(segments):
+            if index in covered:
+                result.append(Segment(segment.text, segment.start, segment.end, covered[index]))
+                continue
+            for claim in segment.claims:
+                claim.method = "fallback"
+            result.append(segment)
+        return result
 
     def extract(self, text: str, reference_time: datetime | None = None) -> list[ExtractedClaim]:
-        claims = self._ask(text, reference_time)
-        if claims:
-            return claims
-        claims = self.fallback.extract(text, reference_time)
-        for claim in claims:
-            claim.method = "fallback"
-        return claims
+        return [c for segment in self.extract_segments(text, reference_time)
+                for c in segment.claims]
 
     def _ask(self, text: str, reference_time: datetime | None) -> list[ExtractedClaim]:
         try:
@@ -182,6 +192,23 @@ class LLMExtractor:
             hedged=bool(item.get("hedged", False)), negated=bool(item.get("negated", False)),
             method="llm",
         )
+
+
+def mentions(text: str, term: str) -> bool:
+    """`term` appears in `text` as whole words, ignoring case."""
+    term = term.strip().casefold()
+    return bool(term) and re.search(rf"(?<!\w){re.escape(term)}(?!\w)",
+                                    text.casefold()) is not None
+
+
+def clause_of(claim: ExtractedClaim, segments: list[Segment]) -> int:
+    """Index of the clause a model claim came from: the first that names its value,
+    else the first that names its subject, else the first clause."""
+    for term in (claim.object_value, claim.subject):
+        for index, segment in enumerate(segments):
+            if mentions(segment.text, term):
+                return index
+    return 0
 
 
 class AnthropicExtractor(LLMExtractor):

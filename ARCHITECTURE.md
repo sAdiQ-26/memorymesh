@@ -293,7 +293,7 @@ under 0.70, or only hedged evidence). An empty list means none is known.
 - `Extractor.extract(text, reference_time) -> list[ExtractedClaim]`.
   `RuleBasedExtractor` is regular expressions over a fixed set of sentence shapes.
   `LLMExtractor` asks a model for JSON and falls back to the rule-based extractor on any
-  failure.
+  failure, and for each clause its claims do not cover (Decision 63).
 - `ConflictJudge.judge(new, existing) -> CONTRADICTORY | COMPATIBLE | UNSURE`. Used only
   by rule 10.
 - `Embedder`: `HashingEmbedder` (words and character trigrams hashed into 512 dimensions)
@@ -638,3 +638,16 @@ behaviour correct.
     claim recorded by T as it was then (its revision, by the same rule as Decision 61:
     `store.revision_as_of`), and follows chains the same way. It still only reads. A
     question with a record time but no valid time keeps the flag as recorded then.
+63. **A clause the model skipped is never counted as understood** (audit fix 9). The
+    LLM extractor used to return the whole input as one segment whenever the model
+    returned any claim. A reply that covered "Tern uses Python 3.12." but skipped "Ada
+    lives in Bern." was logged as one understood segment, extraction "complete", with
+    no trace of Ada. Now the model still reads the whole text once (so it can resolve
+    "she" across sentences), and the rule-based splitter cuts the text into clauses.
+    Each model claim goes to the first clause that names its value, else its subject,
+    else the first clause. A clause with no model claim keeps the rule-based result
+    for it: claims labelled `fallback`, or "not understood" with a retry row, which
+    makes the input `partial`. Limits: coverage is per clause, so a clause with two
+    facts counts as covered if the model returned one of them. A claim that names
+    nothing in the text goes to the first clause. Tested with scripted model replies
+    only; the live model path has still never run.

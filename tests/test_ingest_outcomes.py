@@ -15,8 +15,12 @@ from memorymesh.api.main import create_app
 from memorymesh.core.models import Claim, DecisionLog
 from memorymesh.core.timeutil import FixedClock
 from memorymesh.engine.pipeline import AMBIGUOUS_RULE, UNPARSED_RULE, outcome_of
-from memorymesh.extraction.base import AMBIGUOUS, UNPARSED, extract_segments
-from memorymesh.extraction.llm import LLMExtractor
+from memorymesh.api.serializers import ingest_response
+from memorymesh.engine.pipeline import IngestionPipeline
+from memorymesh.extraction.base import (
+    AMBIGUOUS, UNPARSED, ExtractedClaim, Segment, extract_segments,
+)
+from memorymesh.extraction.llm import LLMExtractor, clause_of, mentions
 from memorymesh.extraction.rule_based import RuleBasedExtractor
 
 from tests.conftest import SOURCES
@@ -60,6 +64,66 @@ class EmptyLLM:
 def test_llm_extractor_falls_back_per_sentence_when_it_finds_nothing():
     segments = extract_segments(LLMExtractor(EmptyLLM()), MIXED)
     assert [s.problem for s in segments] == [None, UNPARSED, AMBIGUOUS]
+
+
+class ScriptedLLM:
+    """Answers every request with the given claims (subject, predicate, value)."""
+
+    def __init__(self, *claims):
+        self.claims = claims
+
+    def complete_json(self, system, user):
+        return {"claims": [{"subject": s, "subject_type": "thing", "predicate": p, "object": v}
+                           for s, p, v in self.claims]}
+
+
+TERN = ("Tern", "uses_python_version", "3.12")
+
+
+def test_llm_claims_go_to_the_clause_that_states_them():
+    llm = ScriptedLLM(TERN, ("Ada", "lives_in", "Bern"))
+    segments = extract_segments(LLMExtractor(llm), "Tern uses Python 3.12. Ada is settled in Bern.")
+    assert [s.text for s in segments] == ["Tern uses Python 3.12.", "Ada is settled in Bern."]
+    assert [[(c.subject, c.method) for c in s.claims] for s in segments] == [
+        [("Tern", "llm")], [("Ada", "llm")]]
+    assert [s.problem for s in segments] == [None, None]
+
+
+def test_a_clause_the_model_skipped_is_read_by_the_rules():
+    extractor = LLMExtractor(ScriptedLLM(TERN))
+    text = "Tern uses Python 3.12. Ada lives in Bern."
+    segments = extract_segments(extractor, text)
+    assert [[(c.subject, c.object_value, c.method) for c in s.claims] for s in segments] == [
+        [("Tern", "3.12", "llm")], [("Ada", "Bern", "fallback")]]
+    assert [(c.subject, c.method) for c in extractor.extract(text)] == [
+        ("Tern", "llm"), ("Ada", "fallback")]
+
+
+def test_a_clause_neither_can_read_is_reported_not_understood(session, clock):
+    pipeline = IngestionPipeline(session, clock=clock, extractor=LLMExtractor(ScriptedLLM(TERN)))
+    results = pipeline.ingest("Tern uses Python 3.12. Ada is settled in Bern.", SOURCES["wiki"],
+                              event_time="2025-03-01")
+    assert [(r.outcome, r.segment.text) for r in results] == [
+        ("accepted", "Tern uses Python 3.12."), ("unparsed", "Ada is settled in Bern.")]
+    summary = ingest_response(results).summary
+    assert (summary.partial, summary.extraction, summary.not_understood) == (True, "partial", 1)
+    assert summary.retry_decision_ids == [results[1].decision.id]
+
+
+def test_clause_of_prefers_the_value_then_the_subject_then_the_first_clause():
+    segments = [Segment("Maya joined Acme.", 0, 17), Segment("She moved to Pune.", 18, 36)]
+    def claim(subject, value):
+        return ExtractedClaim(subject=subject, predicate="p", object_value=value)
+    assert clause_of(claim("Maya", "Pune"), segments) == 1   # the value, not the subject
+    assert clause_of(claim("Maya", "Acme Corp"), segments) == 0  # the subject
+    assert clause_of(claim("Zed", "Oslo"), segments) == 0    # nothing named: the first
+
+
+def test_mentions_matches_whole_words_only():
+    assert mentions("Tern uses Python 3.12.", "3.12") and mentions("ADA lives here", "Ada")
+    assert not mentions("Tern uses Python 3.12.", "3.1")
+    assert not mentions("Adams lives here", "Ada") and not mentions("Nevada office", "Ada")
+    assert not mentions("anything", " ")
 
 
 # --- outcomes in the pipeline ------------------------------------------------------------

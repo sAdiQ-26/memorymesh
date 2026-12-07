@@ -149,9 +149,9 @@ Engineering:
 21. **Graph layout** gets crowded for an entity with many claims. The graph library loads
     from a CDN.
 22. **No CI, no container file.** The repository is on GitHub; nothing runs there.
-23. **One V2 audit finding is open.** The LLM adapter treats any non-empty model reply as
-    covering the whole text, so a missed fact is reported as complete. (The staleness
-    finding was fixed by audit fix 8.)
+23. **LLM coverage is per clause** (Decision 63). A clause the model skipped falls back
+    to the rules or is reported as not understood. A clause with two facts counts as
+    covered if the model returned one of them.
 
 ## Next steps, in priority order
 
