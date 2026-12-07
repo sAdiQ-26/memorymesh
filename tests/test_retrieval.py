@@ -98,6 +98,37 @@ def test_record_time_before_anything_was_known(canonical, query):
     assert not query.get("Server A", PY, as_of_record_time="2025-01-01").found
 
 
+@pytest.fixture()
+def vega_replayed_out_of_order(ingest):
+    """Written first: 3.10 from 1 January, recorded 1 March. Written second, backdated:
+    3.12 from 1 February, recorded 1 February. Its revision closing 3.10 is therefore
+    stamped 1 February, earlier than 3.10's own first revision (audit fix 7)."""
+    ingest("Vega runs Python 3.10.", "wiki", "2025-01-01", recorded_at="2025-03-01")
+    ingest("Vega runs Python 3.12.", "wiki", "2025-02-01")
+
+
+@pytest.mark.parametrize("cutoff", ["2025-03-15", "2025-04-01"])
+def test_out_of_order_replay_uses_the_last_revision_written(
+        vega_replayed_out_of_order, query, cutoff):
+    result = query.get("Vega", PY, as_of_valid_time="2025-04-01", as_of_record_time=cutoff)
+    assert (result.answer.value, result.answer.status) == ("3.12", "active")
+    assert result.alternatives == []  # 3.10 is not also "active"
+
+
+def test_out_of_order_replay_keeps_the_closed_window(vega_replayed_out_of_order, query):
+    result = query.get("Vega", PY, as_of_valid_time="2025-01-15",
+                       as_of_record_time="2025-04-01")
+    assert (result.answer.value, result.answer.valid_to) == ("3.10", datetime(2025, 2, 1))
+
+
+def test_out_of_order_replay_before_the_first_write_was_recorded(
+        vega_replayed_out_of_order, query):
+    # On 15 February only 3.12 had been recorded; 3.10 was recorded on 1 March.
+    result = query.get("Vega", PY, as_of_valid_time="2025-04-01",
+                       as_of_record_time="2025-02-15")
+    assert result.answer.value == "3.12" and result.alternatives == []
+
+
 def test_sources_are_limited_to_those_known_at_record_time(ingest, query):
     ingest("Server B uses Python 3.11.", "wiki", "2025-03-10")
     ingest("Server B runs Python 3.11.", "log", "2025-03-20")

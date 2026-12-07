@@ -85,8 +85,11 @@ Behaviour (deliberate simplifications; each is noted under "Decisions" in ARCHIT
 5. **Stored staleness is about the present.** A question that names a date is re-checked
    at that date (ADR 0013). `history` lists claims with their current flags. A
    future-dated change is noticed at the next write or recheck call, not by a scheduler.
-6. **Ingesting with a record time earlier than the last one can clear stale flags**,
-   because `recheck_all` runs at that earlier time. Imports should be in record order.
+6. **Ingesting with a record time earlier than the last one** (a backdated import) can
+   clear stale flags, because `recheck_all` runs at that earlier time. Record-time
+   queries use the last revision written (Decision 61), so 3.10 and 3.12 are no longer
+   both active, but a backdated write's revision can carry a window end learned after
+   the cutoff. Imports should be in record order.
 7. **A negation that arrives before the fact it denies** has nothing to close
    ("nothing to close" is logged). If the fact arrives later, it is believed. Invariant
    10 (order independence) holds for positive claims, not for negations.

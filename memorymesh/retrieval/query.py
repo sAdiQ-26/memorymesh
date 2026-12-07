@@ -111,11 +111,14 @@ class QueryService:
         for claim in claims:
             if claim.recorded_at > record_time:
                 continue  # not known yet
+            # The last revision written (insert order), among those recorded by then. Not
+            # the latest supplied record time: a backdated write appends a revision with
+            # an earlier recorded_at than revisions written before it (Decision 61).
             revision = self.session.scalars(
                 select(ClaimRevision).where(
                     ClaimRevision.claim_id == claim.id,
                     ClaimRevision.recorded_at <= record_time,
-                ).order_by(ClaimRevision.recorded_at.desc(), ClaimRevision.id.desc())
+                ).order_by(ClaimRevision.id.desc())
             ).first()
             if revision is None:
                 continue

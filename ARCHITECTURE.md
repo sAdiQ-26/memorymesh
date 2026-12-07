@@ -615,3 +615,16 @@ behaviour correct.
     the same answers with the cap as with no cap. The trade-off: the shortlist is lexical
     (trigrams), so with real embeddings a claim related only in meaning could be left out
     when there are more than 50 candidates. The cap of 50 is a cost limit, not tuned.
+61. **A record-time query uses the last revision written** (audit fix 7). For "what did
+    we believe at T", each claim's state is its last revision with `recorded_at <= T`.
+    "Last" used to mean the latest supplied `recorded_at`. A backdated import breaks
+    that: write 3.10 (from 1 January, recorded 1 March), then 3.12 (from and recorded
+    1 February). The supersede appends 3.10's "superseded" revision stamped 1 February,
+    earlier than its "active" revision stamped 1 March, so at 1 April both 3.10 and 3.12
+    came back active. Now "last" means insert order (revision id): the newest snapshot
+    already includes every earlier write. Known limit: snapshots are cumulative, so a
+    backdated write's snapshot also carries the effect of writes recorded after T. With
+    A (3.10 from 1 Jan, recorded 1 Mar), B (3.12 from 15 Apr, recorded 1 May) and then
+    C (3.11 from 1 Feb, recorded 1 Feb), the 1 April belief is 3.11, correct, but shown
+    as superseded and ending 15 April, which only B (after the cutoff) said. Replaying
+    writes in record order would be exact; imports in record order avoid both effects.
