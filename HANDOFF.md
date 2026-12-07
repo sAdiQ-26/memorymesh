@@ -86,7 +86,8 @@ Behaviour (deliberate simplifications; each is noted under "Decisions" in ARCHIT
    on 33 validation questions, only 8 of which use the search path).
 4. **Source reliability is static.** It is set the first time a source name is seen.
 5. **Stored staleness is about the present.** A question that names a date is re-checked
-   at that date (ADR 0013). `history` lists claims with their current flags. A
+   at that date, with only what was known by its record cutoff if it has one (ADR 0013,
+   Decision 62). `history` lists claims with their current flags. A
    future-dated change is noticed at the next write or recheck call, not by a scheduler.
 6. **Ingesting with a record time earlier than the last one** (a backdated import) can
    clear stale flags, because `recheck_all` runs at that earlier time. Record-time
@@ -148,10 +149,9 @@ Engineering:
 21. **Graph layout** gets crowded for an entity with many claims. The graph library loads
     from a CDN.
 22. **No CI, no container file.** The repository is on GitHub; nothing runs there.
-23. **Two V2 audit findings are open.** A question with a past valid time and a later
-    record cutoff can show a staleness warning from after that valid time (the read-time
-    re-check runs only without a record cutoff). The LLM adapter treats any non-empty
-    model reply as covering the whole text, so a missed fact is reported as complete.
+23. **One V2 audit finding is open.** The LLM adapter treats any non-empty model reply as
+    covering the whole text, so a missed fact is reported as complete. (The staleness
+    finding was fixed by audit fix 8.)
 
 ## Next steps, in priority order
 

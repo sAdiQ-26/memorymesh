@@ -34,7 +34,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from memorymesh.core.models import (
-    BELIEVED, Claim, ClaimRevision, ClaimStatus, Conflict, Entity,
+    BELIEVED, Claim, ClaimStatus, Conflict, Entity,
 )
 from memorymesh.core.predicates import REGISTRY, PredicateRegistry
 from memorymesh.core.schemas import (
@@ -45,6 +45,7 @@ from memorymesh.core.timeutil import Clock, contains, fmt, to_naive_utc
 from memorymesh.engine import confidence as conf
 from memorymesh.engine.dependencies import DependencyManager
 from memorymesh.engine.rules import ESTABLISHED_CONFIDENCE
+from memorymesh.engine.store import revision_as_of
 from memorymesh.extraction.entities import EntityResolver
 from memorymesh.retrieval import ranking
 from memorymesh.retrieval.embeddings import Embedder, HashingEmbedder, cosine, word_vectors
@@ -111,15 +112,7 @@ class QueryService:
         for claim in claims:
             if claim.recorded_at > record_time:
                 continue  # not known yet
-            # The last revision written (insert order), among those recorded by then. Not
-            # the latest supplied record time: a backdated write appends a revision with
-            # an earlier recorded_at than revisions written before it (Decision 61).
-            revision = self.session.scalars(
-                select(ClaimRevision).where(
-                    ClaimRevision.claim_id == claim.id,
-                    ClaimRevision.recorded_at <= record_time,
-                ).order_by(ClaimRevision.id.desc())
-            ).first()
+            revision = revision_as_of(self.session, claim.id, record_time)  # Decision 61
             if revision is None:
                 continue
             states.append(ClaimState(
@@ -194,10 +187,12 @@ class QueryService:
             match = ranking.context_match(scope, state.claim.context)
             if match == 0.0:
                 continue
-            if as_of_valid_time is not None and record_time is None:
+            if as_of_valid_time is not None:
                 # Asked about a given time: conditions are checked at that time, not now,
-                # so a later change does not flag an earlier answer (Decision 52).
-                state.stale_reason = self.dependencies.problems_at(state.claim, valid_time)
+                # so a later change does not flag an earlier answer (Decision 52). With a
+                # record cutoff, only what was known by then is used (Decision 62).
+                state.stale_reason = self.dependencies.problems_at(
+                    state.claim, valid_time, known_by=record_time)
                 state.is_stale = state.stale_reason is not None
             effective = conf.effective_confidence(
                 state.confidence, spec, state.valid_to,

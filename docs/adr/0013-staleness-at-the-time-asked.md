@@ -13,13 +13,17 @@ is 3.12". In March the condition held.
 
 ## Decision
 
-- When a question names a valid time and no record time, `get` re-checks each answer's
-  conditions at that time with `DependencyManager.problems_at`, following chains of
-  dependencies. The warning names the date: "but the value on 2025-07-01 is 3.12".
+- When a question names a valid time, `get` re-checks each answer's conditions at that
+  time with `DependencyManager.problems_at`, following chains of dependencies. The
+  warning names the date: "but the value on 2025-07-01 is 3.12".
+- If it also names a record time, the re-check uses only what was known then:
+  conditions recorded by then, and each base claim as it was then (audit fix 8,
+  Decision 62). Before that fix, a cutoff kept the flag as recorded, so "the library in
+  March, as known in July" was flagged by the June upgrade.
 - This is **read-only**. The stored flag, its decision log and its revisions are
   unchanged. Stored state keeps the invariant "every state change is logged".
-- A question with no time keeps the stored flag. A record-time question keeps the flag as
-  it was recorded then (what the system believed).
+- A question with no time keeps the stored flag. A question with only a record time
+  keeps the flag as it was recorded then (what the system believed).
 
 ## Consequences
 

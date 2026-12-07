@@ -20,11 +20,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from memorymesh.core.models import (
-    Action, Claim, ClaimStatus, DecisionLog, Dependency, EdgeType, Entity,
+    BELIEVED, Action, Claim, ClaimStatus, DecisionLog, Dependency, EdgeType, Entity,
 )
 from memorymesh.core.predicates import REGISTRY, PredicateRegistry, normalize_operator, satisfies
 from memorymesh.core.timeutil import contains, fmt
-from memorymesh.engine.store import add_edge, believed_claims, snapshot
+from memorymesh.engine.store import add_edge, believed_claims, revision_as_of, snapshot
 
 
 class DependencyManager:
@@ -48,19 +48,32 @@ class DependencyManager:
 
     # -- evaluation ---------------------------------------------------------
 
-    def _base_claims(self, dependency: Dependency, dependent: Claim, at: datetime) -> list[Claim]:
-        """Current claims for the slot a dependency refers to.
+    def _base_claims(self, dependency: Dependency, dependent: Claim, at: datetime,
+                     known_by: datetime | None = None) -> list[Claim]:
+        """Claims holding at `at` for the slot a dependency refers to.
 
-        Prefers the dependent claim's own context, then unscoped claims, then
-        any context. A claim that has been refined is skipped in favour of its
-        refinement.
+        With `known_by`, each claim is taken as the system knew it at that record time
+        (its revision then), and claims recorded later are ignored. Prefers the
+        dependent claim's own context, then unscoped claims, then any context. A claim
+        that has been refined is skipped in favour of its refinement.
         """
-        current = [
-            c for c in believed_claims(self.session, dependency.on_entity_id,
-                                       dependency.on_predicate)
-            if contains(c.valid_from, c.valid_to, at)
-        ]
-        specific = [c for c in current if c.status != ClaimStatus.REFINED.value]
+        if known_by is None:
+            current = [c for c in believed_claims(self.session, dependency.on_entity_id,
+                                                  dependency.on_predicate)
+                       if contains(c.valid_from, c.valid_to, at)]
+            status = {c.id: c.status for c in current}
+        else:
+            current, status = [], {}
+            for claim in self.session.scalars(select(Claim).where(
+                    Claim.subject_entity_id == dependency.on_entity_id,
+                    Claim.predicate == dependency.on_predicate,
+                    Claim.recorded_at <= known_by).order_by(Claim.valid_from, Claim.id)):
+                then = revision_as_of(self.session, claim.id, known_by)
+                if then and then.status in BELIEVED and contains(then.valid_from,
+                                                                  then.valid_to, at):
+                    current.append(claim)
+                    status[claim.id] = then.status
+        specific = [c for c in current if status[c.id] != ClaimStatus.REFINED.value]
         current = specific or current
         for key in (dependent.context_key, ""):
             scoped = [c for c in current if c.context_key == key]
@@ -69,22 +82,24 @@ class DependencyManager:
         return current
 
     def _check(self, dependency: Dependency, dependent: Claim, at: datetime,
-               on: str | None = None, base_stale=None):
+               on: str | None = None, base_stale=None, known_by: datetime | None = None):
         """Return (problem or None, base claims consulted).
 
         `on` names the date checked when it is not now ("the value on 2025-03-01");
-        `base_stale(claim)` says whether a base claim is stale (default: its flag)."""
+        `base_stale(claim)` says whether a base claim is stale (default: its flag);
+        `known_by` limits the check to what was recorded by then."""
         value = f"the value on {on}" if on else "the current value"
         spec = self.registry.get(dependency.on_predicate)
         entity = self.session.get(Entity, dependency.on_entity_id)
         label = f"{entity.canonical_name} {dependency.on_predicate}"
         need = f"{dependency.operator} {dependency.value}"
-        base = self._base_claims(dependency, dependent, at)
+        base = self._base_claims(dependency, dependent, at, known_by)
         if not base:
             ever_known = self.session.scalars(
                 select(Claim.id).where(
                     Claim.subject_entity_id == dependency.on_entity_id,
                     Claim.predicate == dependency.on_predicate,
+                    Claim.recorded_at <= known_by if known_by else True,
                 )
             ).first()
             if ever_known is None:
@@ -105,21 +120,24 @@ class DependencyManager:
                 return f"depends on claim #{claim.id}, which is itself stale", base
         return None, base
 
-    def problems_at(self, claim: Claim, at: datetime,
-                    _seen: frozenset[int] = frozenset()) -> str | None:
+    def problems_at(self, claim: Claim, at: datetime, _seen: frozenset[int] = frozenset(),
+                    *, known_by: datetime | None = None) -> str | None:
         """Why `claim`'s conditions fail at valid time `at`, or None. Reads only.
 
         Retrieval uses this for a question about a given time: the stored stale flag is
         about the present, so a later change must not warn about an earlier time
-        (Decision 52).
+        (Decision 52). With `known_by` (a record cutoff), only conditions and base
+        claims recorded by then count, each as it was known then (Decision 62).
         """
         seen = _seen | {claim.id}
         problems = []
         for dependency in self.dependencies_of(claim.id):
+            if known_by is not None and dependency.created_at > known_by:
+                continue  # this condition was not known yet
             problem, _ = self._check(
-                dependency, claim, at, on=fmt(at),
+                dependency, claim, at, on=fmt(at), known_by=known_by,
                 base_stale=lambda base: base.id not in seen
-                and self.problems_at(base, at, seen) is not None)
+                and self.problems_at(base, at, seen, known_by=known_by) is not None)
             if problem:
                 problems.append(problem)
         return "; ".join(problems) or None

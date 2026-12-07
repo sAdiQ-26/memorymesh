@@ -581,6 +581,67 @@ def test_a_time_after_the_change_still_warns_and_names_the_date(broken_later, qu
     assert now.answer.is_stale is True and "the current value is 3.12" in now.answer.stale_reason
 
 
+@pytest.mark.parametrize("valid, known_by, stale", [
+    ("2025-03-01", "2025-07-01", None),  # March, as known in July: 3.10 then (audit fix 8)
+    ("2025-07-01", "2025-05-01", None),  # July, as known in May: the upgrade not yet known
+    ("2025-07-01", "2025-08-01", "but the value on 2025-07-01 is 3.12"),
+])
+def test_staleness_with_a_record_cutoff_is_judged_at_the_time_asked_about(
+        broken_later, query, valid, known_by, stale):
+    answer = query.get("Server A", "supports_library", as_of_valid_time=valid,
+                       as_of_record_time=known_by).answer
+    assert answer.is_stale is (stale is not None)
+    assert (answer.stale_reason is None) if stale is None else (stale in answer.stale_reason)
+
+
+def test_a_condition_stated_after_the_cutoff_is_not_used(ingest, query):
+    ingest("Server A uses Python 3.10.", "wiki", "2025-01-15")
+    ingest("Server A supports legacy-auth-lib.", "wiki", "2025-02-01")
+    ingest("Server A migrated to Python 3.12.", "log", "2025-06-01")
+    ingest(LIBRARY, "wiki", "2025-02-01", recorded_at="2025-07-01")  # adds the condition
+    def library(known_by):
+        return query.get("Server A", "supports_library", as_of_valid_time="2025-07-01",
+                         as_of_record_time=known_by).answer
+    assert library("2025-06-15").is_stale is False
+    assert library("2025-08-01").is_stale is True
+
+
+def test_a_chain_uses_only_what_was_known_by_the_cutoff(ingest, query):
+    ingest("Server A runs Postgres 14.", "wiki", "2025-01-01")
+    ingest("Server A uses Python 3.10 (requires Postgres >= 14).", "wiki", "2025-01-15")
+    ingest(LIBRARY, "wiki", "2025-02-01")
+    # Learned in August: Postgres was downgraded back in March.
+    ingest("Server A was downgraded to Postgres 13.", "log", "2025-03-01",
+           recorded_at="2025-08-01")
+    def library(known_by):
+        return query.get("Server A", "supports_library", as_of_valid_time="2025-04-01",
+                         as_of_record_time=known_by).answer
+    assert library("2025-07-01").is_stale is False
+    later = library("2025-08-15")
+    assert later.is_stale is True and "which is itself stale" in later.stale_reason
+
+
+def test_a_base_claim_rejected_at_the_cutoff_does_not_count(ingest, query):
+    ingest("Server A uses Python 3.10.", "wiki", "2025-01-15")
+    ingest(LIBRARY, "wiki", "2025-02-01")
+    rumour = ingest("Server A runs Python 3.12.", "rumor", "2025-03-01")
+    assert rumour.decision.action == "REJECT"
+    answer = query.get("Server A", "supports_library", as_of_valid_time="2025-04-01",
+                       as_of_record_time="2025-06-01").answer
+    assert answer.is_stale is False
+
+
+def test_a_base_value_recorded_after_the_cutoff_does_not_count(ingest, query):
+    ingest(LIBRARY, "wiki", "2025-02-01")
+    ingest("Server A uses Python 3.12.", "log", "2025-01-15", recorded_at="2025-03-01")
+    def library(known_by):
+        return query.get("Server A", "supports_library", as_of_valid_time="2025-02-15",
+                         as_of_record_time=known_by).answer
+    # On 20 February nothing was known about the Python version: unverified, not stale.
+    assert library("2025-02-20").is_stale is False
+    assert "3.12" in library("2025-03-15").stale_reason
+
+
 def test_a_question_about_a_past_time_writes_nothing(broken_later, query, session):
     def counts():
         return (len(session.scalars(select(DecisionLog)).all()),

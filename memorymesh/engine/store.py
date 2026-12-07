@@ -60,6 +60,21 @@ def snapshot(
     return revision
 
 
+def revision_as_of(session: Session, claim_id: int, record_time: datetime
+                   ) -> ClaimRevision | None:
+    """The claim's state as the system knew it at `record_time`.
+
+    The last revision written (insert order) among those recorded by then. Not the
+    latest supplied record time: a backdated write appends a revision with an earlier
+    `recorded_at` than revisions written before it (Decision 61).
+    """
+    return session.scalars(
+        select(ClaimRevision).where(ClaimRevision.claim_id == claim_id,
+                                    ClaimRevision.recorded_at <= record_time)
+        .order_by(ClaimRevision.id.desc())
+    ).first()
+
+
 def believed_claims(
     session: Session, entity_id: int, predicate: str, context_key: str | None = None
 ) -> list[Claim]:

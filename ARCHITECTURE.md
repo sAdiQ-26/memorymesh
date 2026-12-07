@@ -628,3 +628,13 @@ behaviour correct.
     C (3.11 from 1 Feb, recorded 1 Feb), the 1 April belief is 3.11, correct, but shown
     as superseded and ending 15 April, which only B (after the cutoff) said. Replaying
     writes in record order would be exact; imports in record order avoid both effects.
+62. **Staleness at a past time uses only what was known by the record cutoff** (audit
+    fix 8). Decision 52 re-checked conditions at the valid time asked about, but only
+    when no record time was given, because the check read today's base claims. With a
+    cutoff, the answer kept the flag stored at write time, which is about "now" then:
+    the library in March, as known in July, was "stale because the current value is
+    3.12", though Server A ran 3.10 in March. Now `problems_at(claim, at, known_by=T)`
+    also runs with a cutoff. It ignores conditions recorded after T, takes each base
+    claim recorded by T as it was then (its revision, by the same rule as Decision 61:
+    `store.revision_as_of`), and follows chains the same way. It still only reads. A
+    question with a record time but no valid time keeps the flag as recorded then.
