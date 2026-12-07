@@ -1,6 +1,7 @@
 # ADR 0001: The rules decide, not a model
 
-- **Status:** Accepted (base version; CLAUDE.md invariants 5 and 9)
+- **Status:** Accepted (base version;
+  [ARCHITECTURE.md invariants](../../ARCHITECTURE.md#invariants) 5 and 9)
 - **Where:** `memorymesh/engine/rules.py` (`RULES`), `engine/conflict.py`
 
 ## Context

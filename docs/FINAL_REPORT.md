@@ -241,13 +241,13 @@ the submitted `9a398f0` is still 70/100. The second audit then scored `f1f0ad1` 
 | Innovation | 14 / 20 | 14 / 20 | The sprint fixed correctness. "Never" handling, hedges as disputes and past-date staleness are refinements, not new ideas | 14 / 20 |
 | Problem solving | 15 / 20 | 16 / 20 | Silent loss, wrong negations and false answers are fixed, and v2 wrote nothing false. But the main finding, ordinary language reaching the slot, is only partly fixed (9/30) | 17 / 20 |
 | User experience | 11 / 15 | 12 / 15 | Safe demo with a workspace badge and Exit demo, an outcome per sentence with retry, abstention reasons. The JavaScript has no automated tests | 12 / 15 |
-| Scalability | 5 / 10 | 5 / 10 | Nothing was done for scale. The locks are per workspace and in one process. The scans listed in HANDOFF remain | 4 / 10 |
+| Scalability | 5 / 10 | 5 / 10 | Nothing was done for scale. The locks are per workspace and in one process. The scans listed in `docs/dev/HANDOFF.md` remain | 4 / 10 |
 | Presentation | 6 / 10 | 7 / 10 | Docs match the code, with ADRs, a demo script and every number tied to a command. The headline independent numbers are low | 7 / 10 |
 | **Total** | **70** | **about 75** (range 72–78) | | **75** |
 
 ## 5. Known limitations (the ones that matter most)
 
-`HANDOFF.md` has the full list (22 items).
+[`docs/dev/HANDOFF.md`](dev/HANDOFF.md) has the full list (23 items).
 
 1. **Recall on unseen wording** is low (held-out 9/30). The LLM extractor that could
    address it has never been run or measured.

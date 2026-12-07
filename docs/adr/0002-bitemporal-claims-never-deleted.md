@@ -1,6 +1,7 @@
 # ADR 0002: Bitemporal claims that are never deleted
 
-- **Status:** Accepted (base version; CLAUDE.md invariants 1, 2, 3, 8)
+- **Status:** Accepted (base version;
+  [ARCHITECTURE.md invariants](../../ARCHITECTURE.md#invariants) 1, 2, 3, 8)
 - **Where:** `memorymesh/core/models.py`, `engine/temporal.py`, `retrieval/query.py`
 
 ## Context

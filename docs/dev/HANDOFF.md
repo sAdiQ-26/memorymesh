@@ -1,7 +1,8 @@
 # HANDOFF
 
 State of MemoryMesh on 7 December 2026, after the v2 sprint and the nine audit V2
-fixes, for whoever continues it. Read `CLAUDE.md` first for how to run things and the invariants.
+fixes, for whoever continues it. Read `docs/dev/CLAUDE.md` first for how to run things and
+the invariants.
 `docs/FINAL_REPORT.md` explains what changed after the independent evaluation and why.
 
 ## Where the work is
@@ -39,7 +40,7 @@ fixes, for whoever continues it. Read `CLAUDE.md` first for how to run things an
 | UI | One static page: workspace badge, Load demo / Exit demo, graph coloured by status, claim detail with provenance, decisions and revisions, Ask with abstention reasons and a time slider, conflicts, decisions with Retry, Add with per-segment outcomes, demo |
 | Demo | `python -m memorymesh.demo`: 16 statements and 11 questions covering the nine required cases, 33 checks |
 | Tests | 812 passing, offline, no keys (`.venv/bin/python -m pytest -q`, about 16 seconds) |
-| Docs | README, ARCHITECTURE (formulas and 63 numbered decisions), `docs/adr/`, `docs/DEMO_SCRIPT.md`, `docs/FINAL_REPORT.md`, `docs/INTERVIEW_QA.md`, RESEARCH, CLAUDE, this file, `eval/README.md` |
+| Docs | README, ARCHITECTURE (formulas and 63 numbered decisions), `docs/adr/`, `docs/DEMO_SCRIPT.md`, `docs/FINAL_REPORT.md`, `docs/INTERVIEW_QA.md`, RESEARCH, `docs/dev/CLAUDE.md`, this file, `eval/README.md` |
 
 ## How it was verified (7 December 2026, at `8d7a935`)
 

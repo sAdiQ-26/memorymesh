@@ -50,6 +50,35 @@ Module map:
 | `demo/` | Scenario and runner |
 | `eval/` (top level) | Labelled decision benchmark and its runner |
 
+### Invariants
+
+Every change must keep these ten; the ADRs cite them by number. The same list is in
+`docs/dev/CLAUDE.md`, the guide for AI assistants.
+
+1. **Claims are never hard-deleted.** Superseded, rejected and retracted claims stay in
+   the table. The only deletion in the codebase is `reset_db` (demo reset, tests).
+2. **Every state change writes a `decision_log` row** with the rule name and a
+   human-readable reason. Ingest, staleness changes and manual resolutions all do.
+3. **Every change to a claim's window, status, confidence or stale flag appends a
+   `claim_revisions` row** (call `store.snapshot`). Record-time queries depend on it.
+4. **All tests pass offline with no API keys.** The demo and every test use
+   `RuleBasedExtractor` and `HashingEmbedder`. Never make a test call a real API.
+5. **The rules decide.** An LLM may extract claims and may act as `ConflictJudge` on
+   same-period contradictions. It must not write to the database or pick the action
+   anywhere else. If you add LLM judgment, add it behind an interface and keep the
+   deterministic path as the default.
+6. **Stored confidence is recomputed** from evidence and open conflicts
+   (`confidence.recompute`), never incremented. Time decay is applied at read time only
+   and never written back.
+7. **The database is the source of truth.** The networkx graph is rebuilt from the
+   `edges` table and is never written to.
+8. **Datetimes are naive UTC; windows are half-open** `[valid_from, valid_to)`. Convert
+   input with `timeutil.to_naive_utc`.
+9. **Rules are pure functions.** They read a `RuleContext` and return a `Decision`. All
+   writes happen in the pipeline.
+10. **The final timeline does not depend on arrival order.** The permutation test in
+    `tests/test_conflict_engine.py` guards this.
+
 ## 2. Data model
 
 A **claim** is one atomic statement: `(subject entity, predicate, value)` with a scope and

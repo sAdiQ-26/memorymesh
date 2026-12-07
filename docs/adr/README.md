@@ -2,7 +2,8 @@
 
 Short records of the decisions that shape MemoryMesh. Each says what was decided, why,
 what it costs, and what else was considered. Each also links to the numbered decision in
-`ARCHITECTURE.md` §9, which stays the complete list (54 entries).
+`ARCHITECTURE.md` §9, which stays the complete list (63 entries). "Invariants" refers to
+the list in `ARCHITECTURE.md` §1.
 
 | ADR | Decision | ARCHITECTURE |
 |---|---|---|

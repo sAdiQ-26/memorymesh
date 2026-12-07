@@ -1,5 +1,7 @@
 # MemoryMesh
 
+<!-- SADIQ INTRO -->
+
 Conflict-aware long-term memory for AI agents (SpectoV National Hackathon '26, AI track,
 problem statement SNH-AI-03).
 
@@ -206,7 +208,7 @@ commit that last changed it. `docs/FINAL_REPORT.md` has the full account.
   Other wording is reported as not understood. This is the main limit: most held-out
   failures are wording it has no pattern for.
 
-`HANDOFF.md` lists the known limitations in full.
+[`docs/dev/HANDOFF.md`](docs/dev/HANDOFF.md) lists the known limitations in full.
 
 ## Audit V2 fixes
 
@@ -260,27 +262,25 @@ docs/
   DEMO_SCRIPT.md   ten scenes, under five minutes
   FINAL_REPORT.md  what changed after the evaluation, with every number and its command
   INTERVIEW_QA.md  ten questions a reviewer is likely to ask, with answers
-ARCHITECTURE.md  design, formulas and the numbered list of design decisions
+  dev/
+    CLAUDE.md      guide for an AI assistant continuing this work
+    HANDOFF.md     what is done, known limitations, next steps
+ARCHITECTURE.md  design, invariants, formulas and the numbered list of design decisions
 RESEARCH.md      prior art (Zep/Graphiti, Mem0, Letta, LangMem, Cognee, AGM, TMS)
-CLAUDE.md        guide for an AI assistant continuing this work
-HANDOFF.md       what is done, known limitations, next steps
 ```
+
+## How I built this
+
+My part was the design (the problem framing and every decision in `docs/adr/`), the rules
+the work had to follow (one commit per change, tests always green, no deleted tests, no
+invented numbers), both held-out sets, and reviewing every change before it was
+committed. The code, tests and documentation were written with AI coding agents under my
+direction: Claude in Cursor for the base version, then Claude Code. The first independent
+evaluation was done with Codex.
 
 ## Tools and third-party technology
 
 - Libraries: FastAPI, Pydantic, SQLAlchemy, networkx, PyYAML, uvicorn, httpx, pytest,
   Cytoscape.js.
-- AI assistance:
-  - The base version of this code, its tests and its documentation were written with an
-    AI coding agent (Claude, in Cursor) under my direction.
-  - The hardening pass (predicate and entity fixes, pooled support, auto-resolution,
-    dependency rechecks, write lock), the benchmark, the agent tools and the time slider
-    were written with Claude Code under my direction.
-  - An independent technical evaluation of that version was done with Codex and scored
-    it 70/100.
-  - The v2 fixes that followed (7–8 December 2026: demo workspace, per-segment outcomes,
-    paraphrase extraction, negation, abstention and the item 5 fixes) and these documents
-    were written with Claude Code (Claude Opus 5.5) under my direction.
-  - I wrote the held-out sets and decided every design question listed in `docs/adr/`.
 - No LLM is called at runtime in the default configuration, and none was used to produce
   the demo output or any number above: they are computed by the code in this repository.

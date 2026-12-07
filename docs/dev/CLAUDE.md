@@ -1,7 +1,7 @@
 # CLAUDE.md
 
 Guide for an AI assistant (or a new developer) continuing work on MemoryMesh.
-Read this first, then `HANDOFF.md` for what to do next, and `ARCHITECTURE.md` for the
+Read this first, then `docs/dev/HANDOFF.md` for what to do next, and `ARCHITECTURE.md` for the
 design and formulas.
 
 ## What this is
@@ -76,6 +76,8 @@ Tests mirror the modules: `test_extraction`, `test_temporal`, `test_conflict_eng
 
 ## Invariants. Do not break these.
 
+The same ten are in `ARCHITECTURE.md` (§1, "Invariants"). Keep the two lists identical.
+
 1. **Claims are never hard-deleted.** Superseded, rejected and retracted claims stay in
    the table. The only deletion in the codebase is `reset_db` (demo reset, tests).
 2. **Every state change writes a `decision_log` row** with the rule name and a
@@ -108,7 +110,7 @@ Tests mirror the modules: `test_extraction`, `test_temporal`, `test_conflict_eng
   retrieval code. Tests and the demo use `FixedClock`.
 - Enum values are stored as strings; compare with `.value`.
 - No placeholder functions, no TODO stubs in core logic, no tests that pass without
-  asserting. If something is not implemented, leave it out and list it in `HANDOFF.md`.
+  asserting. If something is not implemented, leave it out and list it in `docs/dev/HANDOFF.md`.
 - When a design choice is ambiguous, pick the simplest robust option and add it to the
   "Decisions" section of `ARCHITECTURE.md`.
 - When you add a rule: add it to `RULES` at a deliberate position, give it a summary,

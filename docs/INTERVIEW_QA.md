@@ -149,7 +149,7 @@ Next, in order:
 4. A speaker field, so "I" is not one shared user.
 5. Stored negative claims, so order independence covers negations too.
 
-**Point to:** `HANDOFF.md` (limitations 18–22, next steps).
+**Point to:** `docs/dev/HANDOFF.md` (limitations 18–22, next steps).
 
 ## 10. How much of this did you write, and how much did an AI write?
 
