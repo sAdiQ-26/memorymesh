@@ -217,3 +217,19 @@ def test_init_db_adds_new_nullable_columns_to_an_older_database(tmp_path):
     assert add_missing_columns(engine) == []  # a second run changes nothing
     engine.dispose()
 
+
+def test_init_db_adds_the_retry_envelope_column_to_an_older_decision_log(tmp_path):
+    """Audit fix 3: decision_log.envelope is added to a database made before it."""
+    from sqlalchemy import text
+
+    from memorymesh.core.db import init_db, make_engine
+
+    engine = make_engine(f"sqlite:///{tmp_path / 'old.db'}")
+    init_db(engine)
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE decision_log DROP COLUMN envelope"))
+    assert "envelope" not in {c["name"] for c in inspect(engine).get_columns("decision_log")}
+    init_db(engine)
+    assert "envelope" in {c["name"] for c in inspect(engine).get_columns("decision_log")}
+    engine.dispose()
+

@@ -561,3 +561,17 @@ behaviour correct.
     window overlaps it. With nothing in that period, the answer abstains and names it.
     The full record (rejected and superseded claims included) is still listed when the
     question has no date.
+57. **A retry restores the failed call's envelope** (audit fix 3). A failed segment kept
+    only its text and source, so a retry of "an unparsed event dated January 2024, in
+    staging, from feed ref doc7" stored a general-scope claim starting at the record
+    date, with no ref. Now `decision_log.envelope` (a nullable JSON column, added to older
+    databases by `init_db`) keeps the call's scope, event time, `valid_to`, message time
+    and ref, record time and conditions. `retry_unparsed` restores them unless the caller
+    overrides `event_time` or `context`. A statement with no date of its own starts when
+    it was first said.
+    - **The record time is not restored.** A retry is recorded when the system learns
+      the claim (the default, as before; `recorded_at` overrides it). Restoring the first
+      record time would make "what did the system believe on T" show a claim it had not
+      understood yet. The first record time stays in the envelope and is named in the
+      retry's reason: "(first recorded 2026-05-01)".
+    - A row logged before this change has no envelope and keeps the old defaults.

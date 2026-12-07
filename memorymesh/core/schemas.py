@@ -107,8 +107,12 @@ class IngestResponse(BaseModel):
 
 
 class RetryRequest(BaseModel):
+    """Every field is optional. By default a retry restores the original call's envelope:
+    its scope, event time, message ref and time, and conditions. It is recorded now."""
     text: str | None = None              # edited text; default: the original segment
-    event_time: datetime | None = None   # default: when the original was recorded
+    event_time: datetime | None = None   # default: the original event time
+    recorded_at: datetime | None = None  # default: now, when the system learns it
+    context: dict[str, str] | None = None  # default: the original scope
 
 
 # --- entities, sources, claims ----------------------------------------------

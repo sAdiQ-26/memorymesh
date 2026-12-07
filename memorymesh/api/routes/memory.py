@@ -78,7 +78,8 @@ def retry_unparsed(decision_id: int, body: RetryRequest | None = None,
     with lock:
         try:
             results = pipeline.retry_unparsed(decision_id, body.text, body.event_time,
-                                              commit=False)
+                                              commit=False, recorded_at=body.recorded_at,
+                                              context=body.context)
             pipeline.session.commit()
         except LookupError as error:
             pipeline.session.rollback()

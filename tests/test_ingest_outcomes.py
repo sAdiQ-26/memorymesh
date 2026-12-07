@@ -219,3 +219,85 @@ def test_agent_does_not_list_a_negation_as_not_understood(session, clock):
     result = tools.remember("Server Q no longer uses Python 3.9.", source="notes")
     assert [d["outcome"] for d in result["decisions"]] == ["nothing_to_close"]
     assert result["not_understood"] == [] and result["partial"] is False
+
+
+# --- audit fix 3: a retry restores the failed call's envelope ----------------------------
+
+def _failed_staging_doc(pipeline):
+    """An unparsed log line dated January 2024, staging scope, feed ref doc7, recorded
+    on 1 May 2026, with a condition."""
+    from memorymesh.engine.pipeline import SourceInput
+    from memorymesh.extraction.base import DependencyCondition
+    [first] = pipeline.ingest(
+        "Server Q is humming along on the new runtime.",
+        SourceInput(name="feed", kind="log", ref="doc7"),
+        event_time="2024-01-15", recorded_at="2026-05-01", context={"environment": "staging"},
+        depends_on=[DependencyCondition("uses_postgres_version", ">=", "14", "Orders DB")])
+    assert first.outcome == "unparsed"
+    return first
+
+
+def test_retry_keeps_the_scope_ref_and_start_of_the_failed_segment(pipeline, clock):
+    first = _failed_staging_doc(pipeline)
+    clock.set("2026-06-01")
+    [retried] = pipeline.retry_unparsed(first.decision.id, "Server Q runs Python 3.12.")
+    claim = retried.claim
+    assert claim.context == {"environment": "staging"}
+    assert [e.source_ref for e in claim.evidence] == ["doc7"]
+    assert str(claim.valid_from) == "2024-01-15 00:00:00"
+    assert [(d.on_predicate, d.operator, d.value)
+            for d in pipeline.dependencies.dependencies_of(claim.id)] == [
+        ("uses_postgres_version", ">=", "14")]
+    # Recorded when the system learned it; the first record time is named in the reason.
+    assert str(claim.recorded_at) == "2026-06-01 00:00:00"
+    assert "(first recorded 2026-05-01)" in retried.decision.reason
+
+
+def test_the_failed_row_keeps_the_whole_envelope(pipeline, session):
+    first = _failed_staging_doc(pipeline)
+    session.expire_all()
+    envelope = session.get(DecisionLog, first.decision.id).envelope
+    assert envelope == {
+        "context": {"environment": "staging"}, "event_time": "2024-01-15T00:00:00",
+        "valid_to": None, "message_time": None, "source_ref": "doc7",
+        "recorded_at": "2026-05-01T00:00:00",
+        "depends_on": [{"predicate": "uses_postgres_version", "operator": ">=", "value": "14",
+                        "entity": "Orders DB"}]}
+
+
+def test_a_caller_can_override_the_restored_scope_start_and_record_time(pipeline):
+    first = _failed_staging_doc(pipeline)
+    [retried] = pipeline.retry_unparsed(
+        first.decision.id, "Server Q runs Python 3.12.", event_time="2024-03-01",
+        context={"environment": "production"}, recorded_at="2026-05-02")
+    claim = retried.claim
+    assert claim.context == {"environment": "production"}
+    assert str(claim.valid_from) == "2024-03-01 00:00:00"
+    assert str(claim.recorded_at) == "2026-05-02 00:00:00"
+    assert [e.source_ref for e in claim.evidence] == ["doc7"]
+
+
+def test_a_row_logged_before_the_envelope_existed_keeps_the_old_defaults(pipeline, session,
+                                                                         clock):
+    first = pipeline.ingest("Server B is on version three point eleven of Python.",
+                            SOURCES["wiki"], recorded_at="2025-02-01")[0]
+    first.decision.envelope = None
+    session.flush()
+    clock.set("2025-03-01")
+    [retried] = pipeline.retry_unparsed(first.decision.id, text="Server B uses Python 3.11.")
+    assert str(retried.claim.valid_from) == "2025-02-01 00:00:00"
+    assert str(retried.claim.recorded_at) == "2025-03-01 00:00:00"
+
+
+def test_api_retry_restores_the_scope_and_ref(client):
+    body = {"text": "Server Q is humming along on the new runtime.",
+            "source": {"name": "feed", "kind": "log", "ref": "doc7"},
+            "event_time": "2024-01-15T00:00:00", "context": {"environment": "staging"}}
+    failed = client.post("/ingest", json=body).json()["results"][0]
+    assert failed["outcome"] == "unparsed"
+    retried = client.post(f"/ingest/retry/{failed['decision']['id']}",
+                          json={"text": "Server Q runs Python 3.12."}).json()["results"][0]
+    claim = client.get(f"/claims/{retried['decision']['new_claim_id']}").json()
+    assert claim["claim"]["context"] == {"environment": "staging"}
+    assert claim["claim"]["valid_from"] == "2024-01-15T00:00:00"
+    assert [e["source_ref"] for e in claim["evidence"]] == ["doc7"]

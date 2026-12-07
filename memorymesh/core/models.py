@@ -277,3 +277,7 @@ class DecisionLog(Base):
     confidence_before: Mapped[dict] = mapped_column(JSON, default=dict)
     confidence_after: Mapped[dict] = mapped_column(JSON, default=dict)
     recorded_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    # For an UNPARSED segment: everything the ingest call said about it besides the text
+    # (scope, message time and ref, event time, valid_to, record time, conditions), so a
+    # retry restores it (audit fix 3). Nullable; added to older databases by init_db.
+    envelope: Mapped[dict | None] = mapped_column(JSON, nullable=True)

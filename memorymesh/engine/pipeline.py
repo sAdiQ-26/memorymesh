@@ -21,7 +21,7 @@ Invariants kept here:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
 
 from sqlalchemy import or_, select
@@ -65,6 +65,10 @@ class SourceInput:
     reliability: float | None = None  # default: by kind, see DEFAULT_RELIABILITY
     ref: str | None = None
     timestamp: datetime | date | str | None = None
+
+
+def _iso(value: datetime | None) -> str | None:
+    return value.isoformat() if value else None
 
 
 UNPARSED_RULE = "no_claim_extracted"
@@ -196,12 +200,19 @@ class IngestionPipeline:
         message_time = to_naive_utc(message.timestamp)
         event = to_naive_utc(event_time)
         segments = extract_segments(self.extractor, text, event or message_time or recorded)
+        # What a retry of a failed segment needs to say the same thing again (audit fix 3).
+        envelope = {
+            "context": dict(context or {}), "event_time": _iso(event),
+            "valid_to": _iso(to_naive_utc(valid_to)), "message_time": _iso(message_time),
+            "source_ref": message.ref, "recorded_at": _iso(recorded),
+            "depends_on": [asdict(d) for d in depends_on or []],
+        }
 
         results: list[IngestResult] = []
         for index, segment in enumerate(segments, 1):
             ref = SegmentRef(index, len(segments), segment.start, segment.end, segment.text)
             if not segment.claims:
-                log = self._log_unparsed(segment, ref, src, recorded)
+                log = self._log_unparsed(segment, ref, src, recorded, envelope)
                 results.append(IngestResult(log, None, segment=ref, method="failed"))
             for item in segment.claims:
                 result = self._ingest_claim(
@@ -217,8 +228,9 @@ class IngestionPipeline:
         return results
 
     def _log_unparsed(self, segment: Segment, ref: SegmentRef, src: Source,
-                      recorded: datetime) -> DecisionLog:
-        """Log a segment that yielded no claim. Its text is kept so it can be retried."""
+                      recorded: datetime, envelope: dict | None = None) -> DecisionLog:
+        """Log a segment that yielded no claim. Its text and the envelope of the call are
+        kept so it can be retried with the same scope, times and ref."""
         where = (f"segment {ref.index} of {ref.of} (characters {ref.start}-{ref.end})"
                  if ref.of > 1 else "this statement")
         log = DecisionLog(
@@ -228,6 +240,7 @@ class IngestionPipeline:
                     "was stored. The text is kept here and can be retried"),
             input_text=segment.text, source_id=src.id, affected_claim_ids=[],
             confidence_before={}, confidence_after={}, recorded_at=recorded,
+            envelope=envelope,
         )
         self.session.add(log)
         self.session.flush()
@@ -235,13 +248,20 @@ class IngestionPipeline:
 
     def retry_unparsed(self, decision_id: int, text: str | None = None,
                        event_time: datetime | date | str | None = None,
-                       commit: bool = True) -> list[IngestResult]:
+                       commit: bool = True, *,
+                       recorded_at: datetime | date | str | None = None,
+                       context: dict | None = None) -> list[IngestResult]:
         """Ingest the text of an UNPARSED segment again, as it was or edited.
 
         The original row is left as it was (the log is append-only); each new row says
-        which row it retries. The source is the original one. The event time defaults to
-        when the original statement was recorded; the record time is now, because that is
-        when the system actually learns the claim.
+        which row it retries. The source is the original one. The original call's
+        envelope is restored (audit fix 3): scope, message time and ref, event time,
+        valid_to and conditions, unless the caller overrides `event_time` or `context`.
+        The record time is now, because that is when the system actually learns the
+        claim; backdating it would make a record-time query show a claim the system had
+        not understood yet. The original record time is kept in the envelope and named
+        in the reason; pass `recorded_at` to override. A row logged before the envelope
+        existed keeps the old defaults: start at the original record time.
         """
         original = self.session.get(DecisionLog, decision_id)
         if original is None:
@@ -250,12 +270,29 @@ class IngestionPipeline:
             raise ValueError(f"decision {decision_id} is {original.action}, "
                              "not an unparsed segment")
         source = self.session.get(Source, original.source_id)
-        results = self.ingest(
-            text if text is not None else (original.input_text or ""),
-            SourceInput(name=source.name, kind=source.kind),
-            event_time=event_time or original.recorded_at, commit=False)
+        env = original.envelope
+        text = text if text is not None else (original.input_text or "")
+        if env is None:
+            results = self.ingest(text, SourceInput(name=source.name, kind=source.kind),
+                                  event_time=event_time or original.recorded_at,
+                                  recorded_at=recorded_at,
+                                  context=context, commit=False)
+        else:
+            results = self.ingest(
+                text, SourceInput(name=source.name, kind=source.kind, ref=env["source_ref"],
+                                  timestamp=env["message_time"]),
+                # A statement with no date of its own held from when it was first said.
+                event_time=(event_time or env["event_time"] or env["message_time"]
+                            or env["recorded_at"]),
+                valid_to=env["valid_to"],
+                recorded_at=recorded_at,
+                context=env["context"] if context is None else context,
+                depends_on=[DependencyCondition(**d) for d in env["depends_on"]],
+                commit=False)
+        first = f" (first recorded {original.recorded_at:%Y-%m-%d})"
         for result in results:
-            result.decision.reason += f"; this is a retry of unparsed decision #{original.id}"
+            result.decision.reason += (f"; this is a retry of unparsed decision "
+                                       f"#{original.id}{first}")
         if commit:
             self.session.commit()
         return results
