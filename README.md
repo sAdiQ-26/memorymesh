@@ -299,17 +299,14 @@ docs/
   adr/             one record per key design decision
   DEMO_SCRIPT.md   ten scenes, under five minutes
   FINAL_REPORT.md  what changed and why, with every number and its command
-  INTERVIEW_QA.md  ten questions a reviewer is likely to ask, with answers
   LIMITATIONS.md   known limitations and what I would build next
   MemoryMesh_Presentation.pptx   the presentation (ten slides), also as .pdf
-  SUBMISSION_CHECKLIST.md        what to submit, tonight's plan and the video plan
 ARCHITECTURE.md  design, invariants, formulas and the numbered list of design decisions
 RESEARCH.md      prior art (Zep/Graphiti, Mem0, Letta, LangMem, Cognee, AGM, TMS)
 ```
 
 Presentation: [`docs/MemoryMesh_Presentation.pptx`](docs/MemoryMesh_Presentation.pptx)
 (PDF: [`docs/MemoryMesh_Presentation.pdf`](docs/MemoryMesh_Presentation.pdf)).
-Submission checklist: [`docs/SUBMISSION_CHECKLIST.md`](docs/SUBMISSION_CHECKLIST.md).
 
 ## How I built this
 

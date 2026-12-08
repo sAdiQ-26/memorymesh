@@ -37,7 +37,7 @@ What MemoryMesh does not do yet, why, and what I would build next. Written on 7 
 | UI | One static page: workspace badge, Load demo / Exit demo, graph coloured by status, claim detail with provenance, decisions and revisions, Ask with abstention reasons and a time slider, conflicts, decisions with Retry, Add with per-segment outcomes, demo |
 | Demo | `python -m memorymesh.demo`: 16 statements and 11 questions covering the nine required cases, 33 checks |
 | Tests | 812 passing, offline, no keys (`.venv/bin/python -m pytest -q`, about 16 seconds) |
-| Docs | README, ARCHITECTURE (formulas and 63 numbered decisions), `docs/adr/`, `docs/DEMO_SCRIPT.md`, `docs/FINAL_REPORT.md`, `docs/INTERVIEW_QA.md`, RESEARCH, this file, `eval/README.md` |
+| Docs | README, ARCHITECTURE (formulas and 63 numbered decisions), `docs/adr/`, `docs/DEMO_SCRIPT.md`, `docs/FINAL_REPORT.md`, RESEARCH, this file, `eval/README.md` |
 
 ## How it was verified (7 December 2026, at `e58218c`)
 
@@ -158,7 +158,7 @@ Engineering:
 1. Done: `memorymesh-v2` merged into `main` and pushed.
 2. Done: the two remaining issues from internal review (review fixes 8 and 9).
 3. **Record the demo video** with `docs/DEMO_SCRIPT.md` (ten scenes, under five minutes).
-4. **Read the code you will be asked about** (`docs/INTERVIEW_QA.md` points to it):
+4. **Read the code you will be asked about**:
    `engine/rules.py`, `engine/temporal.py`, `engine/confidence.py`, `engine/pipeline.py`
    (`_apply`, `_pooled_support`, `_auto_resolve`), `retrieval/query.py` (`ask`,
    `_relevance`), `extraction/rule_based.py` (`_read_clause`, the checks).
