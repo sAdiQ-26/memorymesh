@@ -1,9 +1,30 @@
 # MemoryMesh
 
-<!-- SADIQ INTRO -->
-
 Conflict-aware long-term memory for AI agents (SpectoV National Hackathon '26, AI track,
 problem statement SNH-AI-03).
+
+I started this project with a simple annoyance: most AI memory tools just keep the latest
+thing you said and quietly forget the rest. That works until someone moves cities, changes
+jobs, or two sources disagree. Then the agent either picks one at random or mixes them up.
+
+MemoryMesh is my attempt to fix that. Every fact is stored as a claim with two timelines:
+when it was true in the world, and when the system learned it. So you can ask "what did
+Server A run in March 2025?" and also "what did the system believe on May 1?" and get
+honest answers to both.
+
+The part I care about most is that the LLM never gets the final say. It can help pull
+facts out of text, but a set of plain, deterministic rules decides which claim wins, and
+every decision is logged with its evidence. If the system doesn't know something, it says
+so instead of guessing.
+
+It's not perfect. The known gaps are listed in [docs/LIMITATIONS.md](docs/LIMITATIONS.md),
+and I'd rather show them than hide them.
+
+**Contents:** [What it does](#what-it-does) · [Quick start](#quick-start) ·
+[The demo](#the-demo) · [The UI](#the-ui) · [API](#api) · [Architecture](#architecture) ·
+[Configuration](#configuration) · [What has been verified](#what-has-and-has-not-been-verified) ·
+[Audit V2 fixes](#audit-v2-fixes) · [Project layout](#project-layout) ·
+[How I built this](#how-i-built-this) · [Tools](#tools-and-third-party-technology)
 
 Most agent memory is an append-only pile of text: when two memories disagree, the agent
 gets both and guesses. MemoryMesh decides what to do with every new statement **when it
@@ -143,6 +164,26 @@ curl -s 'localhost:8000/query?subject=Server%20A&predicate=uses_python_version&a
 curl -s --get localhost:8000/query --data-urlencode 'q=What Python version did Server A use as of March 2025?'
 ```
 
+## Architecture
+
+- **Extract.** Each statement arrives with its source and is split into atomic claims
+  (subject, predicate, value, time, scope, conditions). The rule-based extractor is the
+  default; an LLM extractor is optional.
+- **Rules decide.** The entity is resolved and the believed claims for the same subject
+  and predicate are loaded. The conflict engine runs 14 ordered rules, first match wins,
+  and picks one of the nine actions.
+- **Apply and audit.** The claim, its evidence, edges and any conflict are written;
+  confidence is recomputed from evidence and open conflicts; a claim revision and one
+  decision-log row are written. Timeline insertion is pure arithmetic, so the final
+  timeline does not depend on arrival order. Claims whose dependencies point at the
+  changed slot are then re-checked and marked stale or cleared.
+- **Retrieve or abstain.** SQLite is the only state; the networkx graph is a read-only
+  view rebuilt from it. The query service answers for now, as of a valid time, or as of a
+  record time. When nothing is relevant enough, it abstains and says why.
+
+Full design, invariants and the 63 numbered decisions: [ARCHITECTURE.md](ARCHITECTURE.md).
+Key decisions one by one: [docs/adr/](docs/adr/).
+
 ## Configuration
 
 Everything is optional; see `.env.example`. By default the system uses the rule-based
@@ -208,7 +249,7 @@ commit that last changed it. `docs/FINAL_REPORT.md` has the full account.
   Other wording is reported as not understood. This is the main limit: most held-out
   failures are wording it has no pattern for.
 
-[`docs/dev/HANDOFF.md`](docs/dev/HANDOFF.md) lists the known limitations in full.
+[`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) lists the known limitations in full.
 
 ## Audit V2 fixes
 
@@ -262,21 +303,25 @@ docs/
   DEMO_SCRIPT.md   ten scenes, under five minutes
   FINAL_REPORT.md  what changed after the evaluation, with every number and its command
   INTERVIEW_QA.md  ten questions a reviewer is likely to ask, with answers
-  dev/
-    CLAUDE.md      guide for an AI assistant continuing this work
-    HANDOFF.md     what is done, known limitations, next steps
+  LIMITATIONS.md   known limitations and what I would build next
+  MemoryMesh_Presentation.pptx   the presentation (ten slides), also as .pdf
+  SUBMISSION_CHECKLIST.md        what to submit, tonight's plan and the video plan
 ARCHITECTURE.md  design, invariants, formulas and the numbered list of design decisions
 RESEARCH.md      prior art (Zep/Graphiti, Mem0, Letta, LangMem, Cognee, AGM, TMS)
 ```
 
+Presentation: [`docs/MemoryMesh_Presentation.pptx`](docs/MemoryMesh_Presentation.pptx)
+(PDF: [`docs/MemoryMesh_Presentation.pdf`](docs/MemoryMesh_Presentation.pdf)).
+Submission checklist: [`docs/SUBMISSION_CHECKLIST.md`](docs/SUBMISSION_CHECKLIST.md).
+
 ## How I built this
 
-My part was the design (the problem framing and every decision in `docs/adr/`), the rules
-the work had to follow (one commit per change, tests always green, no deleted tests, no
-invented numbers), both held-out sets, and reviewing every change before it was
-committed. The code, tests and documentation were written with AI coding agents under my
-direction: Claude in Cursor for the base version, then Claude Code. The first independent
-evaluation was done with Codex.
+I designed and planned MemoryMesh: the problem framing and the architecture. I decided
+every design question in `docs/adr/`; some were first proposed by Claude. I set the rules the work followed (one commit per change, tests
+always green, no deleted tests, no invented numbers), wrote both held-out sets, and
+reviewed every change before it was committed. Most of the code, tests and documentation
+was written by Claude (Claude in Cursor for the base version, then Claude Code) working
+from my instructions and reviews. The first independent evaluation was done with Codex.
 
 ## Tools and third-party technology
 

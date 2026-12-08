@@ -149,11 +149,9 @@ Next, in order:
 4. A speaker field, so "I" is not one shared user.
 5. Stored negative claims, so order independence covers negations too.
 
-**Point to:** `docs/dev/HANDOFF.md` (limitations 18–22, next steps).
+**Point to:** `docs/LIMITATIONS.md` (limitations 18–22, next steps).
 
 ## 10. How much of this did you write, and how much did an AI write?
-
-*Owner: this answer describes your own role. Check every line is true for you, and change it if not, before you use it.*
 
 **Answer.** The code, tests and docs were written with AI coding agents under my
 direction: Claude in Cursor for the base version, then Claude Code. The README says so.
@@ -168,4 +166,4 @@ An independent evaluation by Codex scored the first version 70/100, and I used i
 findings to plan the fixes. I can walk through any rule, formula or test in this
 repository and explain why it is there.
 
-**Point to:** README "Tools and third-party technology", `docs/FINAL_REPORT.md` §6 and §8.
+**Point to:** README "How I built this", `docs/FINAL_REPORT.md` §6 and §8.

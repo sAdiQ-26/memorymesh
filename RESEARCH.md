@@ -1,4 +1,4 @@
-# MemoryMesh — research notes (M0)
+# MemoryMesh — research notes
 
 Sources: the system notes come from a web search of each project's docs, paper or source on 5 December 2026. The concept notes (bitemporal modelling, AGM, truth maintenance, noisy-OR) are from my own knowledge, not searched.
 

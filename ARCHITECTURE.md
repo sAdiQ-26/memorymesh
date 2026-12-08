@@ -52,8 +52,7 @@ Module map:
 
 ### Invariants
 
-Every change must keep these ten; the ADRs cite them by number. The same list is in
-`docs/dev/CLAUDE.md`, the guide for AI assistants.
+Every change must keep these ten; the ADRs cite them by number.
 
 1. **Claims are never hard-deleted.** Superseded, rejected and retracted claims stay in
    the table. The only deletion in the codebase is `reset_db` (demo reset, tests).
