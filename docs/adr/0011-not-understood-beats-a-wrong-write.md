@@ -1,7 +1,7 @@
 # ADR 0011: "Not understood" is better than a wrong write
 
-- **Status:** Accepted (v2 item 3 follow-up, `bf9e9e3`; post-hoc fixes after held-out v2,
-  `dd5e94e`, `d5186ed`, `9c59647`; ARCHITECTURE Decisions 42, 49, 50, 54)
+- **Status:** Accepted (v2 item 3 follow-up, `283716a`; post-hoc fixes after held-out v2,
+  `69dde6e`, `bb441c0`, `b962803`; ARCHITECTURE Decisions 42, 49, 50, 54)
 - **Where:** `memorymesh/extraction/rule_based.py` (`_subject_problem`, `_value_problem`,
   `_place_problem`, `NOT_PRODUCTS`)
 

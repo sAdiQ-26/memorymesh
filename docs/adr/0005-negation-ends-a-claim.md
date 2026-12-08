@@ -1,6 +1,6 @@
 # ADR 0005: A negation ends the claim it denies (END)
 
-- **Status:** Accepted (v2 decision D4, item 3, commit `ced330b`; rule 1
+- **Status:** Accepted (v2 decision D4, item 3, commit `af1725e`; rule 1
   `end_negated_claim`)
 - **Where:** `memorymesh/engine/rules.py`, `extraction/rule_based.py`
 

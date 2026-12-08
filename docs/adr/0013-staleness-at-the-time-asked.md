@@ -1,6 +1,6 @@
 # ADR 0013: Staleness is judged at the time asked about
 
-- **Status:** Accepted (v2 item 5d, commit `cea4101`; ARCHITECTURE Decision 52)
+- **Status:** Accepted (v2 item 5d, commit `2825795`; ARCHITECTURE Decision 52)
 - **Where:** `memorymesh/engine/dependencies.py` (`problems_at`),
   `retrieval/query.py` (`get`)
 

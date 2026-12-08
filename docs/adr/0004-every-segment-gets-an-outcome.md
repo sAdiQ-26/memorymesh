@@ -1,6 +1,6 @@
 # ADR 0004: Every input segment gets an outcome
 
-- **Status:** Accepted (v2 decision D2, item 2, commit `98830a4`)
+- **Status:** Accepted (v2 decision D2, item 2, commit `602055c`)
 - **Where:** `memorymesh/engine/pipeline.py` (`ingest`, `retry_unparsed`),
   `core/schemas.py` (`Outcome`), `api/routes/memory.py`, `ui/app.js`
 

@@ -1,11 +1,11 @@
 # Held-out set v2 — graded by hand
 
-**Official independent score: 9 / 30 strict PASS** (held-out v2, run once at `e962e50`).
+**Official independent score: 9 / 30 strict PASS** (held-out v2, run once at `07f67fd`).
 This is the only independent measurement of held-out v2. Nothing was changed between the
 run and this grading. Any later run of v2 is labelled **post-hoc, not independent**.
 
-- Run once, on 7 December 2026, in a separate git worktree checked out at `e962e50`. The
-  engine code at `e962e50` is identical to `cc0d819` (item 4). Item 5a (`9c12f93`, conflict
+- Run once, on 7 December 2026, in a separate git worktree checked out at `07f67fd`. The
+  engine code at `07f67fd` is identical to `0b74276` (item 4). Item 5a (`de0ad21`, conflict
   resolution) is not included; no v2 item resolves a conflict, so it would not change a
   grade.
 - The item file `eval/heldout_v2_sadiq.jsonl` was written by the project owner, is not in

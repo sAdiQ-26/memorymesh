@@ -1,12 +1,12 @@
 # Held-out set v1 — graded by hand
 
-**Official independent score: 7 / 30 strict PASS** (held-out v1, run once at `ced330b`).
+**Official independent score: 7 / 30 strict PASS** (held-out v1, run once at `af1725e`).
 This is the only independent measurement of held-out v1. The fixes that came after it
 (first-person subject, subject guard, "never" as negation, garbled team values) were
 written after reading this file, so any later run of v1 is labelled
 **post-hoc, not independent**, and does not replace this score.
 
-- Run once, on 7 December 2026, at commit `ced330b`. The engine code was identical to
+- Run once, on 7 December 2026, at commit `af1725e`. The engine code was identical to
   that commit.
 - The item file `eval/heldout_sadiq.jsonl` is not in the repository (gitignored); the
   runner `eval/heldout.py` expects it next to itself.

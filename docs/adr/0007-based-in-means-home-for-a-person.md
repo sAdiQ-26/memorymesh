@@ -1,7 +1,7 @@
 # ADR 0007: For a person, "based in" means home; a home or office must be a place
 
 - **Status:** Accepted (v2 decision D5, item 3; place check added post-hoc as ARCHITECTURE
-  Decision 54, commit `9c59647`)
+  Decision 54, commit `b962803`)
 - **Where:** `memorymesh/extraction/rule_based.py` (`RESIDENCE_RE`, `_place_problem`)
 
 ## Context

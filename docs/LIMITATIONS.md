@@ -6,9 +6,9 @@ What MemoryMesh does not do yet, why, and what I would build next. Written on 7 
 ## Where the work is
 
 - Branch `main` on GitHub (`https://github.com/sAdiQ-26/memorymesh`). `memorymesh-v2`
-  was fast-forwarded into it; the fixes from internal review (`5b5aee7` to
-  `8d7a935`) followed on `main`.
-- One commit per item; `git log --oneline 9a398f0..main` lists them.
+  was fast-forwarded into it; the fixes from internal review (`7a20a3f` to
+  `e58218c`) followed on `main`.
+- One commit per item; `git log --oneline 2744f56..main` lists them.
 - The held-out item files (`eval/heldout_sadiq.jsonl`, `eval/heldout_v2_sadiq.jsonl`) are
   gitignored on purpose. Their graded results and the v2 trace are committed.
 - The internal review notes are kept out of the repository on purpose.
@@ -39,7 +39,7 @@ What MemoryMesh does not do yet, why, and what I would build next. Written on 7 
 | Tests | 812 passing, offline, no keys (`.venv/bin/python -m pytest -q`, about 16 seconds) |
 | Docs | README, ARCHITECTURE (formulas and 63 numbered decisions), `docs/adr/`, `docs/DEMO_SCRIPT.md`, `docs/FINAL_REPORT.md`, `docs/INTERVIEW_QA.md`, RESEARCH, this file, `eval/README.md` |
 
-## How it was verified (7 December 2026, at `8d7a935`)
+## How it was verified (7 December 2026, at `e58218c`)
 
 | Command | Result |
 |---|---|
@@ -49,9 +49,9 @@ What MemoryMesh does not do yet, why, and what I would build next. Written on 7 
 | `.venv/bin/python -m eval.extraction` | 76/76 (development set) |
 | `.venv/bin/python -m eval.questions` | 33/33 (validation set) |
 | `.venv/bin/python -m eval.latency` | search 3.37 / 6.13 / 9.09 ms at 25 / 100 / 250 claims (median of 7) |
-| Held-out v1, run once at `ced330b` | 7/30 strict PASS (`eval/heldout_results.md`) |
-| Held-out v2, run once at `e962e50` | 9/30 strict PASS (`eval/heldout_v2_results.md`) |
-| Retrieval test set, run once at `cc0d819` | 33/33 (`eval/README.md`) |
+| Held-out v1, run once at `af1725e` | 7/30 strict PASS (`eval/heldout_results.md`) |
+| Held-out v2, run once at `07f67fd` | 9/30 strict PASS (`eval/heldout_v2_results.md`) |
+| Retrieval test set, run once at `0b74276` | 33/33 (`eval/README.md`) |
 
 - For item 5, the post-hoc fixes and the review fixes (Decisions 49 to 63), each new piece
   was switched off in turn and the full suite run ("mutation checks"). Every piece that

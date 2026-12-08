@@ -1,6 +1,6 @@
 # ADR 0003: The demo runs in its own in-memory workspace
 
-- **Status:** Accepted (v2 decision D1, item 1, commit `030aed5`; ARCHITECTURE Decision 33)
+- **Status:** Accepted (v2 decision D1, item 1, commit `21286d5`; ARCHITECTURE Decision 33)
 - **Where:** `memorymesh/api/workspace.py`, `api/deps.py`, `api/routes/demo.py`, `ui/app.js`
 
 ## Context

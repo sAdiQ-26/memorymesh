@@ -1,6 +1,6 @@
 # ADR 0008: First person is one entity, `user`
 
-- **Status:** Accepted (v2 decision D7, item 3 follow-up, commit `bf9e9e3`; ARCHITECTURE
+- **Status:** Accepted (v2 decision D7, item 3 follow-up, commit `283716a`; ARCHITECTURE
   Decision 41)
 - **Where:** `memorymesh/extraction/rule_based.py` (`FIRST_PERSON_RE`, `_first_person`),
   `retrieval/nl_parser.py`

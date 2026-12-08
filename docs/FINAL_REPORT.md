@@ -2,12 +2,12 @@
 
 SpectoV National Hackathon '26, AI track, SNH-AI-03 (conflict-aware long-term AI memory).
 Written on 7 December 2026 for the submission on 8 December 2026, on branch `main`. The v2
-sprint ended at `9c59647`; the fixes from the second internal review (next section) end
-at `8d7a935`.
+sprint ended at `b962803`; the fixes from the second internal review (next section) end
+at `e58218c`.
 
 ## Summary
 
-- An internal review of the submitted version, commit `9a398f0` (done with Codex), found
+- An internal review of the submitted version, commit `2744f56` (done with Codex), found
   that the engine is correct internally, but ordinary language often does not reach the
   right memory slot, some input is silently lost, and retrieval answers questions it
   should abstain on.
@@ -25,12 +25,12 @@ at `8d7a935`.
   guessing.
 - The LLM extractor exists behind an interface but has never been run against a real
   API, so it has no measured number.
-- **A second internal review** of the v2 code (`f1f0ad1`) found nine more issues. They
+- **A second internal review** of the v2 code (`ac2d34c`) found nine more issues. They
   were then fixed (next section).
 
 ## Fixes from the second internal review
 
-The second internal review (7 December 2026) looked at `f1f0ad1`. Its most serious
+The second internal review (7 December 2026) looked at `ac2d34c`. Its most serious
 finding was a confident answer about the wrong subject. The nine fixes below come from
 its findings, not from held-out data. Fixes 1 to 7 were the owner's first request; 8 and
 9 were issues outside it, fixed when the owner asked. Each issue was reproduced first,
@@ -39,19 +39,19 @@ test split was not re-run.
 
 | # | Issue, as the review observed it | Fix | Commit | Tests |
 |---|---|---|---|---:|
-| 1 | With only Quartzbox in memory, "What Python version does Juniperbox run?" answered Quartzbox's 3.13 | A named subject that is not in memory gets "I have no memory about Juniperbox." Only a question with no subject searches every subject (Decision 55) | `5b5aee7` | 758 → 768 |
-| 2 | "Show the history of Quartzbox in 2024" listed a version from 2026 | A history question with a date lists only claims valid then (Decision 56) | `9a1d59b` | → 773 |
-| 3 | Retrying a failed segment (staging scope, ref `doc7`, January 2024) stored a general claim with no ref, starting on the retry date | The failed segment's envelope is saved and restored on retry: scope, event time and end, message time and ref, conditions. The caller can override scope and record time (Decision 57) | `2d74492` | → 779 |
-| 4 | On a resumed timeline, the copied evidence lost its ref (`release/7`) and extraction method; the pooled copy too | One helper, `copy_evidence`, copies every evidence column (Decision 58) | `bc29c35` | → 781 |
-| 5 | "Rita is based in Delhi" stored a home, but "Where is Rita based?" found nothing | For a person, a "based" question reads `lives_in`; "office" keeps `office_location` (ADR 0007, Decision 59) | `dc7b657` | → 786 |
-| 6 | A search took 106.66 ms at 250 claims (measured at `dc7b657`, just before the fix) | Word vectors cached per embedder; at most 50 claims scored, picked by a trigram shortlist with a ranking tie-break; each word pair compared once per search. The 0.65 floor is unchanged (Decision 60) | `6fcf38d` | → 796 |
-| 7 | Out-of-order replay: Vega 3.10 and 3.12 both "active" on 1 April | A record-time query uses the last revision written, not the latest supplied record time (Decision 61) | `c1f97e8` | → 800 |
-| 8 | The library in March, asked with a July record cutoff, was "stale because the current value is 3.12" | With a cutoff, conditions are still re-checked at the time asked about, using only conditions and base claims known by the cutoff (Decision 62) | `42de74f` | → 807 |
-| 9 | A model reply that covered "Tern uses Python 3.12." but not "Ada lives in Bern" was one understood segment, "complete" | Model claims are assigned to clauses; a clause with none falls back to the rules or is reported as not understood (Decision 63) | `8d7a935` | → 812 |
+| 1 | With only Quartzbox in memory, "What Python version does Juniperbox run?" answered Quartzbox's 3.13 | A named subject that is not in memory gets "I have no memory about Juniperbox." Only a question with no subject searches every subject (Decision 55) | `7a20a3f` | 758 → 768 |
+| 2 | "Show the history of Quartzbox in 2024" listed a version from 2026 | A history question with a date lists only claims valid then (Decision 56) | `587d3dd` | → 773 |
+| 3 | Retrying a failed segment (staging scope, ref `doc7`, January 2024) stored a general claim with no ref, starting on the retry date | The failed segment's envelope is saved and restored on retry: scope, event time and end, message time and ref, conditions. The caller can override scope and record time (Decision 57) | `5e0dfb2` | → 779 |
+| 4 | On a resumed timeline, the copied evidence lost its ref (`release/7`) and extraction method; the pooled copy too | One helper, `copy_evidence`, copies every evidence column (Decision 58) | `e59eec4` | → 781 |
+| 5 | "Rita is based in Delhi" stored a home, but "Where is Rita based?" found nothing | For a person, a "based" question reads `lives_in`; "office" keeps `office_location` (ADR 0007, Decision 59) | `b726f6d` | → 786 |
+| 6 | A search took 106.66 ms at 250 claims (measured at `b726f6d`, just before the fix) | Word vectors cached per embedder; at most 50 claims scored, picked by a trigram shortlist with a ranking tie-break; each word pair compared once per search. The 0.65 floor is unchanged (Decision 60) | `520e015` | → 796 |
+| 7 | Out-of-order replay: Vega 3.10 and 3.12 both "active" on 1 April | A record-time query uses the last revision written, not the latest supplied record time (Decision 61) | `afcdbb5` | → 800 |
+| 8 | The library in March, asked with a July record cutoff, was "stale because the current value is 3.12" | With a cutoff, conditions are still re-checked at the time asked about, using only conditions and base claims known by the cutoff (Decision 62) | `4a44535` | → 807 |
+| 9 | A model reply that covered "Tern uses Python 3.12." but not "Ada lives in Bern" was one understood segment, "complete" | Model claims are assigned to clauses; a clause with none falls back to the rules or is reported as not understood (Decision 63) | `e58218c` | → 812 |
 
-**Numbers after the fixes** (7 December 2026, at `8d7a935`):
+**Numbers after the fixes** (7 December 2026, at `e58218c`):
 
-| Measure | Command | Before (`f1f0ad1`) | After (`8d7a935`) |
+| Measure | Command | Before (`ac2d34c`) | After (`e58218c`) |
 |---|---|---:|---:|
 | Tests | `.venv/bin/python -m pytest -q` | 758 passed | 812 passed |
 | Demo checks | `.venv/bin/python -m memorymesh.demo` | 33 / 33 | 33 / 33 |
@@ -61,8 +61,8 @@ test split was not re-run.
 
 **Search latency** (`.venv/bin/python -m eval.latency`: one TestClient,
 in-memory SQLite, one version claim per entity, a fresh database per size, median of 7
-requests after 1 warm-up, same machine; "Before" measured at `dc7b657`, just before fix 6;
-"after" at `8d7a935`):
+requests after 1 warm-up, same machine; "Before" measured at `b726f6d`, just before fix 6;
+"after" at `e58218c`):
 
 | Route | 25 claims | 100 claims | 250 claims |
 |---|---:|---:|---:|
@@ -101,8 +101,8 @@ tie-break, 5 of them changed.
 
 ## 1. Starting point
 
-The first internal review (done with Codex) looked at the submitted version, `9a398f0`.
-Before any change, the baseline was reproduced exactly at `9a398f0`:
+The first internal review (done with Codex) looked at the submitted version, `2744f56`.
+Before any change, the baseline was reproduced exactly at `2744f56`:
 - `pytest -q`: 453 passed.
 - `python -m memorymesh.demo`: 33 of 33 checks.
 - `python -m eval.run`: core 60/60, paraphrase 13/26.
@@ -111,33 +111,33 @@ Before any change, the baseline was reproduced exactly at `9a398f0`:
 
 Each defect was reproduced with a probe on an in-memory database before it was fixed.
 
-| Defect (at `9a398f0`) | Fix | Commit | Status now |
+| Defect (at `2744f56`) | Fix | Commit | Status now |
 |---|---|---|---|
-| `POST /demo/run` wiped the real database | Demo runs in its own in-memory workspace, chosen by a header (ADR 0003) | `030aed5` | Fixed |
-| The demo clock applied to every client | The demo workspace has its own fixed clock; the real one is untouched | `030aed5` | Fixed |
-| Silent partial loss: one sentence stored, the next left no trace | One outcome and one log row per segment; partial input reported; retry endpoint (ADR 0004) | `98830a4` | Fixed |
-| Residence, preference and employment wording not understood; "residence" could never supersede | New predicates (`lives_in`, `works_at`, `prefers` with a use) and paraphrase patterns | `ced330b` | Improved, not solved (held-out 9/30) |
-| **Found:** "no longer uses 3.9" stored as an active 3.9 claim | Negation closes the matching claim (END) and is never stored (ADR 0005) | `ced330b` | Fixed |
-| **Found:** "last month" dated at the record date | Relative dates resolved against the statement date | `ced330b` | Fixed |
-| Hedging only lowered confidence; nothing marked a claim uncertain | `hedged` flag on evidence; outcome "disputed" | `ced330b` | Fixed |
-| A hedged claim superseded a firm one | A hedge against a firmer claim is CONTRADICT, never SUPERSEDE (ADR 0009) | `ced330b` | Fixed |
-| No abstention ("favourite opera", "version in 2024", World Cup) | Every constraint kept; abstain with a reason below a relevance floor (ADR 0010) | `cc0d819` | Fixed |
-| An embedder failure crashed search (HTTP 500) | Abstains with "Search is unavailable" | `cc0d819` | Fixed |
-| A three-way conflict left a retracted claim's conflict open | A retracted claim leaves every conflict | `9c12f93` | Fixed |
-| A corroboration dropped the conditions it stated | Conditions kept on the corroborated claim | `e106d12` | Fixed |
-| A past-date question showed today's staleness | Re-checked at the date asked about, read-only (ADR 0013) | `cea4101` | Fixed |
-| A reused source gave every message the first message's time | Each message keeps its own time and reference | `f82d79d` | Fixed |
-| Out-of-order import | Not reproduced in four variants at the time; the second review reproduced it (Vega case) | `c1f97e8` | Fixed by review fix 7, with a documented limit |
+| `POST /demo/run` wiped the real database | Demo runs in its own in-memory workspace, chosen by a header (ADR 0003) | `21286d5` | Fixed |
+| The demo clock applied to every client | The demo workspace has its own fixed clock; the real one is untouched | `21286d5` | Fixed |
+| Silent partial loss: one sentence stored, the next left no trace | One outcome and one log row per segment; partial input reported; retry endpoint (ADR 0004) | `602055c` | Fixed |
+| Residence, preference and employment wording not understood; "residence" could never supersede | New predicates (`lives_in`, `works_at`, `prefers` with a use) and paraphrase patterns | `af1725e` | Improved, not solved (held-out 9/30) |
+| **Found:** "no longer uses 3.9" stored as an active 3.9 claim | Negation closes the matching claim (END) and is never stored (ADR 0005) | `af1725e` | Fixed |
+| **Found:** "last month" dated at the record date | Relative dates resolved against the statement date | `af1725e` | Fixed |
+| Hedging only lowered confidence; nothing marked a claim uncertain | `hedged` flag on evidence; outcome "disputed" | `af1725e` | Fixed |
+| A hedged claim superseded a firm one | A hedge against a firmer claim is CONTRADICT, never SUPERSEDE (ADR 0009) | `af1725e` | Fixed |
+| No abstention ("favourite opera", "version in 2024", World Cup) | Every constraint kept; abstain with a reason below a relevance floor (ADR 0010) | `0b74276` | Fixed |
+| An embedder failure crashed search (HTTP 500) | Abstains with "Search is unavailable" | `0b74276` | Fixed |
+| A three-way conflict left a retracted claim's conflict open | A retracted claim leaves every conflict | `de0ad21` | Fixed |
+| A corroboration dropped the conditions it stated | Conditions kept on the corroborated claim | `75ea221` | Fixed |
+| A past-date question showed today's staleness | Re-checked at the date asked about, read-only (ADR 0013) | `2825795` | Fixed |
+| A reused source gave every message the first message's time | Each message keeps its own time and reference | `c63b085` | Fixed |
+| Out-of-order import | Not reproduced in four variants at the time; the second review reproduced it (Vega case) | `afcdbb5` | Fixed by review fix 7, with a documented limit |
 
 Fixes made after reading a held-out set are labelled **post-hoc**. Neither set was re-run
 for an official number.
 
 | Post-hoc fix | After | Commit |
 |---|---|---|
-| First person as `user`, subject and value checks, "never" as a negation, garbled team values | held-out v1 | `bf9e9e3` |
-| Versions of any capitalised product, not three known ones (Decision 49) | held-out v2 | `dd5e94e` |
-| "favourite X is Y" is a preference with a use (Decision 50) | held-out v2 | `d5186ed` |
-| A home or office must be a place with a fitting owner (Decision 54); also fixes two wrong writes from Decision 49 | found in a probe after held-out v2; not one of its items | `9c59647` |
+| First person as `user`, subject and value checks, "never" as a negation, garbled team values | held-out v1 | `283716a` |
+| Versions of any capitalised product, not three known ones (Decision 49) | held-out v2 | `69dde6e` |
+| "favourite X is Y" is a preference with a use (Decision 50) | held-out v2 | `bb441c0` |
+| A home or office must be a place with a fitting owner (Decision 54); also fixes two wrong writes from Decision 49 | found in a probe after held-out v2; not one of its items | `b962803` |
 
 - The post-hoc code was developed on the developer's own cases, with different product
   names and sentences. No held-out sentence or product name is in the code or the tests.
@@ -150,7 +150,7 @@ for an official number.
 
 Each line comes from a command run on 7 December 2026.
 
-| Measure | Command | Before (`9a398f0`) | End of sprint (`9c59647`) |
+| Measure | Command | Before (`2744f56`) | End of sprint (`b962803`) |
 |---|---|---:|---:|
 | Tests | `.venv/bin/python -m pytest -q` | 453 passed | 758 passed |
 | Demo checks | `.venv/bin/python -m memorymesh.demo` | 33 / 33 | 33 / 33 |
@@ -158,18 +158,18 @@ Each line comes from a command run on 7 December 2026.
 | Decision benchmark, paraphrase | same | 13 / 26 | 15 / 26 |
 | Decision benchmark, all | same | 73 / 86 | 74 / 86 |
 | Extraction development set | `.venv/bin/python -m eval.extraction` | did not exist | 76 / 76 |
-| Retrieval, validation | `.venv/bin/python -m eval.questions` | 25 / 33 (8 wrong answers, at `bf9e9e3`) | 33 / 33 |
-| Retrieval, test (run once, at `cc0d819`) | `… eval.questions --split test` | not run | 33 / 33 |
-| **Held-out v1** (run once, at `ced330b`) | `.venv/bin/python -m eval.heldout` | not run | **7 / 30** |
-| **Held-out v2** (run once, at `e962e50`) | `… eval.heldout eval/heldout_v2_sadiq.jsonl` | not run | **9 / 30** |
+| Retrieval, validation | `.venv/bin/python -m eval.questions` | 25 / 33 (8 wrong answers, at `283716a`) | 33 / 33 |
+| Retrieval, test (run once, at `0b74276`) | `… eval.questions --split test` | not run | 33 / 33 |
+| **Held-out v1** (run once, at `af1725e`) | `.venv/bin/python -m eval.heldout` | not run | **7 / 30** |
+| **Held-out v2** (run once, at `07f67fd`) | `… eval.heldout eval/heldout_v2_sadiq.jsonl` | not run | **9 / 30** |
 
 How to read these numbers:
 
 - **Only the held-out sets are independent.** Each was written by the project owner, kept
-  out of the repository, and run once. Neither was run on `9a398f0`, so there is no
+  out of the repository, and run once. Neither was run on `2744f56`, so there is no
   independent number for the submitted version.
 - **The held-out runs happened mid-sprint.** v1 ran after items 1–3. v2 ran after item 4,
-  on code identical to `cc0d819`. Later fixes have no held-out number.
+  on code identical to `0b74276`. Later fixes have no held-out number.
 - **Core 59/60 is a deliberate change of meaning.** Under decision D5, "Hank is based in
   Paris" is now Hank's home, not his office (ADR 0007). The label was not edited.
 - **The extraction development set and both retrieval sets were written by the same
@@ -255,8 +255,11 @@ Causes of the v2 failures, most items first (`eval/heldout_v2_results.md`):
   made at least one test fail (two speed-only pieces of review fix 6 are covered by the
   latency numbers instead). One piece that no test covered (the office-owner check) got
   a test before its commit.
-- **One recorded mistake**: the message of commit `9c59647` says "757 -> 758" tests. The
-  right figure is 737 → 758. It was not amended, so history is not rewritten.
+- **One recorded mistake**: the message of commit `b962803` says "757 -> 758" tests. The
+  right figure is 737 → 758. It was not amended at the time. On 8 December 2026 the
+  history was rewritten once, at the owner's request, only to remove the Co-Authored-By
+  lines from the commit messages. File contents, authors and dates did not change, and
+  the commit IDs in these documents were updated to the new ones.
 
 ## 6. Reproduce
 

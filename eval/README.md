@@ -34,9 +34,9 @@ defined in `ARCHITECTURE.md`. A statement that produces no claim counts as `UNPA
 
 Measured on 7 December 2026 with the rule-based extractor, after v2 item 3 (paraphrase
 extraction, negation as END, hedged statements disputed) and its follow-up (first person,
-subject and value checks, "never" as negation). Before item 3 (commit `98830a4`) the
+subject and value checks, "never" as negation). Before item 3 (commit `602055c`) the
 numbers were core 60/60, paraphrase 13/26, all 73/86, 10 UNPARSED. Item 3 itself
-(`ced330b`) gave the same correct counts as below with 7 UNPARSED and one wrong write;
+(`af1725e`) gave the same correct counts as below with 7 UNPARSED and one wrong write;
 the follow-up turned that wrong write into an UNPARSED.
 
 | Split | Sequences | Statements | Correct | Accuracy |
@@ -148,7 +148,7 @@ Measured on 7 December 2026.
 | validation | 33 | 25 (8 wrong answers) | 33 | 0 |
 | test (run once) | 33 | not run | 33 | 0 |
 
-- **Before** is the code at `bf9e9e3`, validation only. The test set was not run before
+- **Before** is the code at `283716a`, validation only. The test set was not run before
   item 4, so that it was run exactly once.
 - **The floor.**
   - With whole-text cosine relevance, no floor gave more than 32/33 on validation.

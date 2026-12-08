@@ -21,7 +21,7 @@ rules were tuned against it.
   - questions go to `recall()`.
 - Grading is by hand: PASS, PARTIAL, FAIL, or PASS (vacuous) when the label holds only
   because nothing was stored. The grades are committed with the raw trace.
-- **v1: 7/30** (at `ced330b`). **v2: 9/30** (at `e962e50`, run in a separate worktree).
+- **v1: 7/30** (at `af1725e`). **v2: 9/30** (at `07f67fd`, run in a separate worktree).
   These are the official scores.
 - Any fix written after reading a set is labelled "post-hoc" in its commit, its
   ARCHITECTURE decision and `eval/README.md`. Its dev cases use different names and

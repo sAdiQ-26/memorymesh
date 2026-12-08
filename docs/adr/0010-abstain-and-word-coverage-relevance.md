@@ -1,6 +1,6 @@
 # ADR 0010: Retrieval abstains; relevance is word coverage with a tuned floor
 
-- **Status:** Accepted (v2 item 4, commit `cc0d819`; ARCHITECTURE Decisions 44, 45, 46)
+- **Status:** Accepted (v2 item 4, commit `0b74276`; ARCHITECTURE Decisions 44, 45, 46)
 - **Where:** `memorymesh/retrieval/query.py` (`ask`, `_search`, `_relevance`),
   `retrieval/ranking.py` (`RELEVANCE_FLOOR = 0.65`), `eval/questions_*.yaml`
 

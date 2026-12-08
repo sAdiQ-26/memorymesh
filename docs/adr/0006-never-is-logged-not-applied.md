@@ -1,6 +1,6 @@
 # ADR 0006: "Never" is logged, not applied
 
-- **Status:** Accepted by the owner after review (v2 item 3 follow-up, commit `bf9e9e3`;
+- **Status:** Accepted by the owner after review (v2 item 3 follow-up, commit `283716a`;
   ARCHITECTURE Decision 43). The owner considered the literal D4 behaviour and kept this.
 - **Where:** `memorymesh/engine/rules.py` (`end_negated_claim`), `extraction/rule_based.py`
 
