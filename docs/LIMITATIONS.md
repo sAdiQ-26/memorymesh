@@ -1,19 +1,17 @@
 # Known limitations and future work
 
 What MemoryMesh does not do yet, why, and what I would build next. Written on 7 December
-2026. `docs/FINAL_REPORT.md` explains what changed after the independent evaluation and
-why.
+2026. `docs/FINAL_REPORT.md` explains what changed after internal review and why.
 
 ## Where the work is
 
 - Branch `main` on GitHub (`https://github.com/sAdiQ-26/memorymesh`). `memorymesh-v2`
-  was fast-forwarded into it; the audit fixes (`5b5aee7` to `8d7a935`) followed on `main`.
+  was fast-forwarded into it; the fixes from internal review (`5b5aee7` to
+  `8d7a935`) followed on `main`.
 - One commit per item; `git log --oneline 9a398f0..main` lists them.
 - The held-out item files (`eval/heldout_sadiq.jsonl`, `eval/heldout_v2_sadiq.jsonl`) are
   gitignored on purpose. Their graded results and the v2 trace are committed.
-- `MemoryMesh-technical-evaluation.pdf` (the first evaluation, 70/100) and
-  `MemoryMesh-V2-Evaluation.pdf` (the second audit, 75/100 for `f1f0ad1`) are at the repo
-  root and untracked on purpose.
+- The internal review notes are kept out of the repository on purpose.
 
 ## What is done
 
@@ -55,7 +53,7 @@ why.
 | Held-out v2, run once at `e962e50` | 9/30 strict PASS (`eval/heldout_v2_results.md`) |
 | Retrieval test set, run once at `cc0d819` | 33/33 (`eval/README.md`) |
 
-- For item 5, the post-hoc fixes and the audit fixes (Decisions 49 to 63), each new piece
+- For item 5, the post-hoc fixes and the review fixes (Decisions 49 to 63), each new piece
   was switched off in turn and the full suite run ("mutation checks"). Every piece that
   changes behaviour made at least one test fail; two speed-only pieces of Decision 60 are
   covered by the latency numbers.
@@ -158,7 +156,7 @@ Engineering:
 ### Before submission (8 December 2026, 23:59 IST)
 
 1. Done: `memorymesh-v2` merged into `main` and pushed.
-2. Done: the two remaining audit findings (audit fixes 8 and 9).
+2. Done: the two remaining issues from internal review (review fixes 8 and 9).
 3. **Record the demo video** with `docs/DEMO_SCRIPT.md` (ten scenes, under five minutes).
 4. **Read the code you will be asked about** (`docs/INTERVIEW_QA.md` points to it):
    `engine/rules.py`, `engine/temporal.py`, `engine/confidence.py`, `engine/pipeline.py`

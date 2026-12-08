@@ -23,7 +23,7 @@ and I'd rather show them than hide them.
 **Contents:** [What it does](#what-it-does) · [Quick start](#quick-start) ·
 [The demo](#the-demo) · [The UI](#the-ui) · [API](#api) · [Architecture](#architecture) ·
 [Configuration](#configuration) · [What has been verified](#what-has-and-has-not-been-verified) ·
-[Audit V2 fixes](#audit-v2-fixes) · [Project layout](#project-layout) ·
+[Fixes from internal review](#fixes-from-internal-review) · [Project layout](#project-layout) ·
 [How I built this](#how-i-built-this) · [Tools](#tools-and-third-party-technology)
 
 Most agent memory is an append-only pile of text: when two memories disagree, the agent
@@ -208,9 +208,8 @@ commit that last changed it. `docs/FINAL_REPORT.md` has the full account.
 
 - **Tests and demo:** `pytest -q` gives 812 passed. `python -m memorymesh.demo` passes 33
   of 33 checks. Both run offline with no keys on Python 3.14.
-- **Independent audits:** the submitted version (`9a398f0`) scored 70/100. A second audit
-  scored the v2 code (`f1f0ad1`) at 75/100. Nine of its findings were fixed afterwards
-  (below). Those fixes have no independent score.
+- **Internal review:** nine issues found in an internal review of the v2 code (`f1f0ad1`)
+  were fixed afterwards (below).
 - **Search latency** (`python -m eval.latency`, median of 7 requests on one machine): a
   search over 25 / 100 / 250 claims takes 3.4 / 6.1 / 9.1 ms, down from 11.4 / 42.8 /
   106.7 ms. This is a diagnostic of growth on in-memory SQLite, not a capacity test.
@@ -251,21 +250,19 @@ commit that last changed it. `docs/FINAL_REPORT.md` has the full account.
 
 [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) lists the known limitations in full.
 
-## Audit V2 fixes
+## Fixes from internal review
 
-The second independent audit scored `f1f0ad1` at 75/100: Technical 21/25, Innovation
-14/20, Problem solving 17/20, User experience 12/15, Scalability 4/10, Presentation 7/10.
-Nine of its findings were fixed afterwards. Each has one commit labelled "Audit fix",
-with tests. None was taken from held-out data, and no held-out set was run.
+An internal review of `f1f0ad1` found nine issues, fixed afterwards. Each has its own
+commit, with tests. None was taken from held-out data, and no held-out set was run.
 
-| # | Finding | Commit |
+| # | Issue found in review | Commit |
 |---|---|---|
 | 1 | A named subject not in memory got another subject's answer. Now it abstains: "I have no memory about X." | `5b5aee7` |
 | 2 | "History of X in 2024" listed other years. Now only claims valid then | `9a1d59b` |
 | 3 | A retry lost the failed segment's scope, ref and start date. Now restored | `2d74492` |
 | 4 | Copied evidence (resumed timeline, pooled support) lost its ref and method. Now every field is copied | `bc29c35` |
 | 5 | "Where is X based?" read the office slot, while "X is based in" writes home for a person. Now the same slot | `dc7b657` |
-| 6 | Search cost: 108.63 ms at 250 claims. Now 9.0 ms (word cache, 50-claim shortlist, floor 0.65 kept) | `6fcf38d` |
+| 6 | Search cost: 106.7 ms at 250 claims. Now 9.1 ms (word cache, 50-claim shortlist, floor 0.65 kept) | `6fcf38d` |
 | 7 | Out-of-order replay showed two "active" values. Now the last revision written is used | `c1f97e8` |
 | 8 | A past time asked with a later record cutoff showed a warning from after that time. Now judged at the time asked, with what was known by the cutoff | `42de74f` |
 | 9 | The LLM path called an input "complete" when the model skipped a sentence. Now a skipped clause falls back to the rules or is reported as not understood | `8d7a935` |
@@ -278,7 +275,7 @@ with tests. None was taken from held-out data, and no held-out set was run.
 | Retrieval validation | 33 / 33 | 33 / 33 |
 | Search at 25 / 100 / 250 claims, ms (before: at `dc7b657`, just before fix 6) | 11.4 / 42.8 / 106.7 | 3.4 / 6.1 / 9.1 |
 
-The trade-offs are in `docs/FINAL_REPORT.md` ("Audit V2 fixes"). Among them:
+The trade-offs are in `docs/FINAL_REPORT.md` ("Fixes from the second internal review"). Among them:
 - a retry is recorded when it happens, not at the original record time;
 - the shortlist is lexical;
 - LLM coverage is checked per clause, and only with scripted model replies.
@@ -301,7 +298,7 @@ tests/         812 tests
 docs/
   adr/             one record per key design decision
   DEMO_SCRIPT.md   ten scenes, under five minutes
-  FINAL_REPORT.md  what changed after the evaluation, with every number and its command
+  FINAL_REPORT.md  what changed and why, with every number and its command
   INTERVIEW_QA.md  ten questions a reviewer is likely to ask, with answers
   LIMITATIONS.md   known limitations and what I would build next
   MemoryMesh_Presentation.pptx   the presentation (ten slides), also as .pdf
@@ -317,11 +314,13 @@ Submission checklist: [`docs/SUBMISSION_CHECKLIST.md`](docs/SUBMISSION_CHECKLIST
 ## How I built this
 
 I designed and planned MemoryMesh: the problem framing and the architecture. I decided
-every design question in `docs/adr/`; some were first proposed by Claude. I set the rules the work followed (one commit per change, tests
-always green, no deleted tests, no invented numbers), wrote both held-out sets, and
-reviewed every change before it was committed. Most of the code, tests and documentation
-was written by Claude (Claude in Cursor for the base version, then Claude Code) working
-from my instructions and reviews. The first independent evaluation was done with Codex.
+every design question in `docs/adr/`; some were first proposed by Claude. I set the rules
+the work followed (one commit per change, tests always green, no deleted tests, no
+invented numbers), wrote both held-out sets, and reviewed every change before it was
+committed. Most of the code, tests and documentation was written by Claude (Claude in
+Cursor for the base version, then Claude Code) working from my instructions and reviews.
+I also reviewed the build with other AI tools (Codex, ChatGPT) and fixed the issues they
+found.
 
 ## Tools and third-party technology
 

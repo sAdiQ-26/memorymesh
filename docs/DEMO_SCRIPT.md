@@ -60,7 +60,7 @@ into the past. A rumour is rejected. Each line names the rule that fired."
 **Show:** the badge changes to **Demo data (in memory)**, and the graph fills.
 
 **Say:** "The demo runs in a separate in-memory workspace with its clock fixed at
-1 September 2025. My real data and the real clock are never touched. In the evaluated
+1 September 2025. My real data and the real clock are never touched. In the first submitted
 version, this button wiped the real database."
 
 ### 4. One claim's provenance and history (1:10–1:35)
@@ -98,7 +98,7 @@ believed on 1 May. The April log had not arrived yet, so 3.10 was still current.
 - "Nothing in memory is relevant to 'won world cup' (best relevance 0.20, below the floor
   of 0.65)."
 
-**Say:** "The evaluated version answered both with Server A's library and Python version.
+**Say:** "The first submitted version answered both with Server A's library and Python version.
 Now it keeps every constraint of the question and says when memory has no answer."
 
 ### 7. Resolve a contradiction (2:35–3:00)

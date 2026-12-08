@@ -6,7 +6,7 @@
 
 ## Context
 
-The evaluation found silent partial loss. In "Vega uses Python 3.12. Maya prefers …",
+The first internal review found silent partial loss. In "Vega uses Python 3.12. Maya prefers …",
 the first sentence was stored and the second left no trace. An UNPARSED row was written
 only when the whole input produced nothing.
 

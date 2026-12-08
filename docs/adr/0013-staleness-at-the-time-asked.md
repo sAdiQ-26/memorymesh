@@ -17,7 +17,7 @@ is 3.12". In March the condition held.
   time with `DependencyManager.problems_at`, following chains of dependencies. The
   warning names the date: "but the value on 2025-07-01 is 3.12".
 - If it also names a record time, the re-check uses only what was known then:
-  conditions recorded by then, and each base claim as it was then (audit fix 8,
+  conditions recorded by then, and each base claim as it was then (review fix 8,
   Decision 62). Before that fix, a cutoff kept the flag as recorded, so "the library in
   March, as known in July" was flagged by the June upgrade.
 - This is **read-only**. The stored flag, its decision log and its revisions are

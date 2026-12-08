@@ -6,7 +6,7 @@
 
 ## Context
 
-The evaluation found three ways retrieval answered when it should not:
+The first internal review found three ways retrieval answered when it should not:
 - "What is Server A's favourite opera?" returned the library and the Python version;
 - "Which version in 2024?" dropped the 2024 and returned current values;
 - a World Cup question returned Server A facts.

@@ -570,8 +570,8 @@ behaviour correct.
       a date after the place ("moved to Mumbai in March 2027") still work.
     - A capitalised thing at the start of a sentence ("Launch moved to Pune") still
       looks like a name. This is a known limit.
-55. **A named subject that is not in memory gets an abstention** (audit fix 1, from the
-    independent V2 audit). Before, "What Python version does Juniperbox run?" answered
+55. **A named subject that is not in memory gets an abstention** (review fix 1, from the
+    second internal review). Before, "What Python version does Juniperbox run?" answered
     with Quartzbox's version. The parser only recognised subjects already in memory, so
     an unknown name left the subject empty and `ask()` answered for every subject.
     - `find_unknown_subject` looks for a capitalised name in a subject position: after
@@ -584,14 +584,14 @@ behaviour correct.
       have no memory about you."
     - Only a question with no subject at all ("Which Python versions are in use?") still
       looks at every subject.
-56. **A history question keeps its date** (audit fix 2). "Show the history of Quartzbox
+56. **A history question keeps its date** (review fix 2). "Show the history of Quartzbox
     in 2024" listed a version that started in 2026: the parser kept only the start of the
     year, and the history branch ignored dates. The parser now keeps the whole period
     (`valid_period`, half-open), and `history(..., during=)` lists only claims whose
     window overlaps it. With nothing in that period, the answer abstains and names it.
     The full record (rejected and superseded claims included) is still listed when the
     question has no date.
-57. **A retry restores the failed call's envelope** (audit fix 3). A failed segment kept
+57. **A retry restores the failed call's envelope** (review fix 3). A failed segment kept
     only its text and source, so a retry of "an unparsed event dated January 2024, in
     staging, from feed ref doc7" stored a general-scope claim starting at the record
     date, with no ref. Now `decision_log.envelope` (a nullable JSON column, added to older
@@ -605,14 +605,14 @@ behaviour correct.
       understood yet. The first record time stays in the envelope and is named in the
       retry's reason: "(first recorded 2026-05-01)".
     - A row logged before this change has no envelope and keeps the old defaults.
-58. **Copied evidence keeps every field** (audit fix 4). A resumed continuation (the
+58. **Copied evidence keeps every field** (review fix 4). A resumed continuation (the
     3.10 after a bounded 3.11 insert) and a claim created from pooled support both copy
     evidence. Both paths copied only source, quote, confidence and times, so the resumed
     3.10 lost its ref "release/7" and its extraction method, and a copy of hedged hearsay
     lost its hedged flag (which decides whether a claim counts as hedged). One helper,
     `copy_evidence` in `pipeline.py`, now copies every column except `id` and
     `claim_id`, so a column added later is carried too.
-59. **"Where is X based?" reads the slot "X is based in" writes** (audit fix 5). The
+59. **"Where is X based?" reads the slot "X is based in" writes** (review fix 5). The
     question parser mapped the keyword "based" to `office_location` for everyone, while
     the extractor (D5, ADR 0007) writes `lives_in` for a person. So "Rita is based in
     Delhi" followed by "Where is Rita based?" found nothing. The parser now uses the
@@ -620,10 +620,10 @@ behaviour correct.
     reads `lives_in`; an explicit "office" keeps `office_location`; teams, orgs and
     systems keep `office_location`. There is no fallback: "Where is Kim based?" for a
     person with only an office abstains rather than answering from the other slot.
-60. **Search cost is bounded** (audit fix 6). The search used to embed every word of
+60. **Search cost is bounded** (review fix 6). The search used to embed every word of
     every candidate claim on every request and compare each question word with each
     claim word: about 3,900 pure-Python cosines of 512 numbers at 250 claims, 107 ms
-    (`python -m eval.latency`, the audit's method). Three changes:
+    (`python -m eval.latency`). Three changes:
     - **Word-vector cache.** `embeddings.word_vectors` keeps each word's vector per
       embedder object (a weak-keyed dictionary, emptied when it passes 50,000 words), so
       a search embeds only words it has not seen. `QueryService` shares one default
@@ -643,7 +643,7 @@ behaviour correct.
     the same answers with the cap as with no cap. The trade-off: the shortlist is lexical
     (trigrams), so with real embeddings a claim related only in meaning could be left out
     when there are more than 50 candidates. The cap of 50 is a cost limit, not tuned.
-61. **A record-time query uses the last revision written** (audit fix 7). For "what did
+61. **A record-time query uses the last revision written** (review fix 7). For "what did
     we believe at T", each claim's state is its last revision with `recorded_at <= T`.
     "Last" used to mean the latest supplied `recorded_at`. A backdated import breaks
     that: write 3.10 (from 1 January, recorded 1 March), then 3.12 (from and recorded
@@ -656,7 +656,7 @@ behaviour correct.
     C (3.11 from 1 Feb, recorded 1 Feb), the 1 April belief is 3.11, correct, but shown
     as superseded and ending 15 April, which only B (after the cutoff) said. Replaying
     writes in record order would be exact; imports in record order avoid both effects.
-62. **Staleness at a past time uses only what was known by the record cutoff** (audit
+62. **Staleness at a past time uses only what was known by the record cutoff** (review
     fix 8). Decision 52 re-checked conditions at the valid time asked about, but only
     when no record time was given, because the check read today's base claims. With a
     cutoff, the answer kept the flag stored at write time, which is about "now" then:
@@ -666,7 +666,7 @@ behaviour correct.
     claim recorded by T as it was then (its revision, by the same rule as Decision 61:
     `store.revision_as_of`), and follows chains the same way. It still only reads. A
     question with a record time but no valid time keeps the flag as recorded then.
-63. **A clause the model skipped is never counted as understood** (audit fix 9). The
+63. **A clause the model skipped is never counted as understood** (review fix 9). The
     LLM extractor used to return the whole input as one segment whenever the model
     returned any claim. A reply that covered "Tern uses Python 3.12." but skipped "Ada
     lives in Bern." was logged as one understood segment, extraction "complete", with

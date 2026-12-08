@@ -5,7 +5,7 @@
 
 ## Context
 
-The evaluation found that `POST /demo/run` reset the application's only database, which
+The first internal review found that `POST /demo/run` reset the application's only database, which
 deleted real data. It also fixed the clock at 2025-09-01 for every client. Both were
 reproduced before the fix.
 

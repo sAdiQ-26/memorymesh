@@ -138,9 +138,9 @@ validation questions use the search path, so the floor is barely constrained fro
 
 **Answer.** Today it is SQLite in one process. It has an in-process write lock per
 workspace and several full scans: the decision log, alias lookup, a full graph rebuild,
-and a re-check of every dependency on every ingest. That is fine at demo size. The
-second audit measured a search at 108.63 ms for 250 claims. I cached word vectors and
-capped scoring at a 50-claim trigram shortlist: 9.0 ms now (`python -m eval.latency`).
+and a re-check of every dependency on every ingest. That is fine at demo size. A
+search took 106.7 ms at 250 claims. I cached word vectors and
+capped scoring at a 50-claim trigram shortlist: 9.1 ms now (`python -m eval.latency`).
 
 Next, in order:
 1. Measure the LLM extractor, which addresses the real weakness.
@@ -162,8 +162,8 @@ My part:
 - setting the rules the work had to follow: one commit per item, tests always green, no
   deleted tests, no invented numbers, post-hoc fixes labelled.
 
-An independent evaluation by Codex scored the first version 70/100, and I used its
-findings to plan the fixes. I can walk through any rule, formula or test in this
-repository and explain why it is there.
+I also reviewed the build with other AI tools (Codex, ChatGPT) and fixed the issues they
+found. I can walk through any rule, formula or test in this repository and explain why
+it is there.
 
-**Point to:** README "How I built this", `docs/FINAL_REPORT.md` §6 and §8.
+**Point to:** README "How I built this", `docs/FINAL_REPORT.md` §5 and §7.

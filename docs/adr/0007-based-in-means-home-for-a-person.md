@@ -48,6 +48,6 @@
 ## Alternatives considered
 
 - **Keep "based in" as office for everyone:** home and office facts about a person
-  would never meet, and the evaluation's residence examples would stay broken.
+  would never meet, and the first review's residence examples would stay broken.
 - **A gazetteer of real places:** a new data dependency, and it would still miss small
   places.
